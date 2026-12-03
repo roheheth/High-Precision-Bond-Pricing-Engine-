@@ -174,6 +174,8 @@ class HolidayCalendar:
             )
         if convention == BusinessDayConvention.UNADJUSTED:
             return d
+        if d.weekday() not in self.weekend_days and d not in self.holidays:
+            return d
         if convention == BusinessDayConvention.FOLLOWING:
             return self._step_until_business_day(d, 1)
         if convention == BusinessDayConvention.PRECEDING:

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import calendar as std_calendar
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import date
 from typing import Literal
@@ -49,8 +49,13 @@ class BondSchedule:
     has_stubs: bool
 
 
+_DAYS_IN_MONTH = (0, 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31)
+
+
 def _days_in_month(year: int, month: int) -> int:
-    return std_calendar.monthrange(year, month)[1]
+    if month == 2 and (year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)):
+        return 29
+    return _DAYS_IN_MONTH[month]
 
 
 def _is_end_of_month(d: date) -> bool:
@@ -131,7 +136,10 @@ def _icma_subperiods_forward(
     return tuple(subperiods)
 
 
-def generate_schedule(term_sheet: BondTermSheet) -> BondSchedule:
+def generate_schedule(
+    term_sheet: BondTermSheet,
+    compute_payment_dates: bool = True,
+) -> BondSchedule:
     """Generate unadjusted accrual periods and calendar-adjusted payment dates backward from maturity.
 
     Conventions:
@@ -160,7 +168,11 @@ def generate_schedule(term_sheet: BondTermSheet) -> BondSchedule:
             dcf = icma_year_fraction_subperiods(subperiods, term_sheet.frequency.value)
         else:
             dcf = year_fraction(issue, maturity, term_sheet.day_count)
-        pay_date = term_sheet.holiday_calendar.adjust(maturity, term_sheet.business_day_convention)
+        pay_date = (
+            term_sheet.holiday_calendar.adjust(maturity, term_sheet.business_day_convention)
+            if compute_payment_dates
+            else maturity
+        )
         principal = term_sheet.face_value * (term_sheet.redemption_percent / 100.0)
         period = CouponPeriod(
             index=0,
@@ -209,14 +221,18 @@ def generate_schedule(term_sheet: BondTermSheet) -> BondSchedule:
         boundaries.append(maturity)
 
     # Track coupon/regular boundaries vs optional off-grid amortization dates.
-    coupon_grid_set = set(boundaries)
+    grid_dates = list(boundaries)
+    has_off_grid_amort = False
     amort_map: dict[date, float] = {}
     if term_sheet.amortization_schedule is not None:
+        coupon_grid_set = set(grid_dates)
         for step in term_sheet.amortization_schedule:
             amort_map[step.payment_date] = step.principal_amount
             if step.payment_date not in coupon_grid_set:
                 boundaries.append(step.payment_date)
-        boundaries = sorted(set(boundaries))
+                has_off_grid_amort = True
+        if has_off_grid_amort:
+            boundaries = sorted(set(boundaries))
 
     if len(boundaries) < 2 or boundaries[0] != issue or boundaries[-1] != maturity:
         raise BondEngineError(
@@ -230,28 +246,86 @@ def generate_schedule(term_sheet: BondTermSheet) -> BondSchedule:
     periods: list[CouponPeriod] = []
     has_stubs = False
 
-    # Precompute enclosing regular coupon period bounds for off-grid amortization splits.
-    grid_dates = sorted(coupon_grid_set)
+    dc = term_sheet.day_count
+    freq_val = term_sheet.frequency.value
+    bdc = term_sheet.business_day_convention
+    hol_cal = term_sheet.holiday_calendar
+    first_cpn = term_sheet.first_coupon_date
+    last_reg = term_sheet.last_regular_date
 
     for idx in range(len(boundaries) - 1):
         p_start = boundaries[idx]
         p_end = boundaries[idx + 1]
 
-        # Find enclosing coupon-grid interval [g_start, g_end] containing [p_start, p_end].
-        g_start = max(g for g in grid_dates if g <= p_start)
-        g_end = min(g for g in grid_dates if g >= p_end)
-
-        expected_prev = _add_months(g_end, -months_per_period, eom_active)
-        expected_next = _add_months(g_start, months_per_period, eom_active)
+        if not has_off_grid_amort:
+            g_start = p_start
+            g_end = p_end
+        else:
+            g_start = grid_dates[bisect_right(grid_dates, p_start) - 1]
+            g_end = grid_dates[bisect_left(grid_dates, p_end)]
 
         stub_type: StubType = "NONE"
         is_stub = False
-        if g_start == issue and g_start != expected_prev:
-            is_stub = True
-            stub_type = "SHORT_FIRST" if g_start > expected_prev else "LONG_FIRST"
-            subperiods = _icma_subperiods_backward(p_start, p_end, months_per_period, eom_active)
-            # Adjust subperiods if split by amortization inside first stub.
-            if (p_start, p_end) != (g_start, g_end):
+
+        # Only periods touching issue, first_coupon_date, or last_regular_date can be stubs.
+        if g_start == issue:
+            expected_prev = _add_months(g_end, -months_per_period, eom_active)
+            if g_start != expected_prev:
+                is_stub = True
+                stub_type = "SHORT_FIRST" if g_start > expected_prev else "LONG_FIRST"
+                if (p_start, p_end) == (g_start, g_end):
+                    subperiods = _icma_subperiods_backward(p_start, p_end, months_per_period, eom_active)
+                else:
+                    full_subs = _icma_subperiods_backward(g_start, g_end, months_per_period, eom_active)
+                    subperiods = tuple(
+                        ICMAReferenceSubperiod(
+                            sub_start=max(p_start, s.sub_start),
+                            sub_end=min(p_end, s.sub_end),
+                            ref_start=s.ref_start,
+                            ref_end=s.ref_end,
+                        )
+                        for s in full_subs
+                        if min(p_end, s.sub_end) > max(p_start, s.sub_start)
+                    )
+            else:
+                subperiods = (
+                    ICMAReferenceSubperiod(
+                        sub_start=p_start,
+                        sub_end=p_end,
+                        ref_start=g_start,
+                        ref_end=g_end,
+                    ),
+                )
+        elif g_end == maturity and last_reg is not None:
+            expected_next = _add_months(g_start, months_per_period, eom_active)
+            if g_end != expected_next:
+                is_stub = True
+                stub_type = "SHORT_LAST" if g_end < expected_next else "LONG_LAST"
+                full_subs = _icma_subperiods_forward(g_start, g_end, months_per_period, eom_active)
+                subperiods = tuple(
+                    ICMAReferenceSubperiod(
+                        sub_start=max(p_start, s.sub_start),
+                        sub_end=min(p_end, s.sub_end),
+                        ref_start=s.ref_start,
+                        ref_end=s.ref_end,
+                    )
+                    for s in full_subs
+                    if min(p_end, s.sub_end) > max(p_start, s.sub_start)
+                )
+            else:
+                subperiods = (
+                    ICMAReferenceSubperiod(
+                        sub_start=p_start,
+                        sub_end=p_end,
+                        ref_start=g_start,
+                        ref_end=g_end,
+                    ),
+                )
+        elif first_cpn is not None and g_start == first_cpn:
+            expected_prev = _add_months(g_end, -months_per_period, eom_active)
+            if g_start != expected_prev:
+                is_stub = True
+                stub_type = "SHORT_FIRST" if g_start > expected_prev else "LONG_FIRST"
                 full_subs = _icma_subperiods_backward(g_start, g_end, months_per_period, eom_active)
                 subperiods = tuple(
                     ICMAReferenceSubperiod(
@@ -263,35 +337,15 @@ def generate_schedule(term_sheet: BondTermSheet) -> BondSchedule:
                     for s in full_subs
                     if min(p_end, s.sub_end) > max(p_start, s.sub_start)
                 )
-        elif g_end == maturity and term_sheet.last_regular_date is not None and g_end != expected_next:
-            is_stub = True
-            stub_type = "SHORT_LAST" if g_end < expected_next else "LONG_LAST"
-            full_subs = _icma_subperiods_forward(g_start, g_end, months_per_period, eom_active)
-            subperiods = tuple(
-                ICMAReferenceSubperiod(
-                    sub_start=max(p_start, s.sub_start),
-                    sub_end=min(p_end, s.sub_end),
-                    ref_start=s.ref_start,
-                    ref_end=s.ref_end,
+            else:
+                subperiods = (
+                    ICMAReferenceSubperiod(
+                        sub_start=p_start,
+                        sub_end=p_end,
+                        ref_start=g_start,
+                        ref_end=g_end,
+                    ),
                 )
-                for s in full_subs
-                if min(p_end, s.sub_end) > max(p_start, s.sub_start)
-            )
-        elif g_start != expected_prev:
-            # Handle off-grid first_coupon_date producing an irregular second interval.
-            is_stub = True
-            stub_type = "SHORT_FIRST" if g_start > expected_prev else "LONG_FIRST"
-            full_subs = _icma_subperiods_backward(g_start, g_end, months_per_period, eom_active)
-            subperiods = tuple(
-                ICMAReferenceSubperiod(
-                    sub_start=max(p_start, s.sub_start),
-                    sub_end=min(p_end, s.sub_end),
-                    ref_start=s.ref_start,
-                    ref_end=s.ref_end,
-                )
-                for s in full_subs
-                if min(p_end, s.sub_end) > max(p_start, s.sub_start)
-            )
         else:
             subperiods = (
                 ICMAReferenceSubperiod(
@@ -305,15 +359,15 @@ def generate_schedule(term_sheet: BondTermSheet) -> BondSchedule:
         if is_stub:
             has_stubs = True
 
-        if term_sheet.day_count == DayCountConvention.ACT_ACT_ICMA:
-            dcf = icma_year_fraction_subperiods(subperiods, term_sheet.frequency.value)
+        if dc == DayCountConvention.ACT_ACT_ICMA:
+            dcf = icma_year_fraction_subperiods(subperiods, freq_val)
         else:
-            dcf = year_fraction(p_start, p_end, term_sheet.day_count)
+            dcf = year_fraction(p_start, p_end, dc)
 
-        pay_date = term_sheet.holiday_calendar.adjust(p_end, term_sheet.business_day_convention)
+        pay_date = hol_cal.adjust(p_end, bdc) if compute_payment_dates else p_end
         c_rate = _coupon_rate_for_period(term_sheet, p_start)
 
-        if term_sheet.amortization_schedule is not None:
+        if amort_map:
             principal_pay = amort_map.get(p_end, 0.0)
         else:
             principal_pay = bullet_principal if p_end == maturity else 0.0
