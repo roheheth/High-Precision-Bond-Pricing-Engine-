@@ -1,0 +1,563 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BondEngine — Fixed-Income Pricing &amp; Risk</title>
+  <link rel="stylesheet" href="/static/styles.css" />
+  <script src="/static/vendor/chart.umd.min.js"></script>
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Bar -->
+    <header class="topbar" role="banner">
+      <div class="topbar-left">
+        <span class="brand-mark" aria-hidden="true">BE</span>
+        <h1 class="brand-title">BondEngine</h1>
+        <span class="meta-pill">As-of <strong class="mono" id="topbar-asof">2026-12-03</strong></span>
+        <span class="meta-pill" id="topbar-curve-chip">Curve: <strong class="mono">INR-0312 #loading</strong></span>
+      </div>
+      <div class="topbar-right">
+        <button type="button" id="theme-toggle" class="btn btn-ghost" aria-label="Toggle light or dark theme">
+          <span id="theme-icon" aria-hidden="true">☀</span>
+          <span id="theme-label">Light Mode</span>
+        </button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Left Sidebar Navigation -->
+      <nav class="sidebar" aria-label="Primary navigation">
+        <button type="button" class="nav-item active" data-screen="pricer" aria-current="page">
+          <span class="nav-icon" aria-hidden="true">₹</span><span>Pricer</span>
+        </button>
+        <button type="button" class="nav-item" data-screen="cashflows">
+          <span class="nav-icon" aria-hidden="true">▤</span><span>Cash Flows</span>
+        </button>
+        <button type="button" class="nav-item" data-screen="risk">
+          <span class="nav-icon" aria-hidden="true">Δ</span><span>Risk</span>
+        </button>
+        <button type="button" class="nav-item" data-screen="batch">
+          <span class="nav-icon" aria-hidden="true">⊞</span><span>Batch</span>
+        </button>
+        <button type="button" class="nav-item" data-screen="elasticity">
+          <span class="nav-icon" aria-hidden="true">ε</span><span>Elasticity</span>
+        </button>
+        <button type="button" class="nav-item" data-screen="curve">
+          <span class="nav-icon" aria-hidden="true">⌒</span><span>Curve</span>
+        </button>
+        <button type="button" class="nav-item" data-screen="verify">
+          <span class="nav-icon" aria-hidden="true">✓</span><span>Tests</span>
+        </button>
+      </nav>
+
+      <!-- Main Content -->
+      <main class="main-content" id="main-content" tabindex="-1">
+        <!-- Global Error Banner (per active screen or global actions) -->
+        <div id="global-error" class="alert alert-error hidden" role="alert" aria-live="polite">
+          <div>
+            <strong class="mono" id="global-error-code">ERROR</strong>
+            <span id="global-error-msg"></span>
+            <div class="error-hint" id="global-error-hint"></div>
+          </div>
+          <button type="button" class="btn btn-ghost btn-sm" id="global-error-dismiss" aria-label="Dismiss error">✕</button>
+        </div>
+
+        <!-- SCREEN 1: PRICER -->
+        <section id="screen-pricer" class="screen active" aria-labelledby="title-pricer">
+          <div class="screen-header">
+            <h2 id="title-pricer">Bond Pricer</h2>
+            <div class="header-actions">
+              <label for="preset-select" class="sr-only">Preset bond</label>
+              <select id="preset-select" class="input select-preset" aria-label="Load preset bond">
+                <option value="">Load preset bond...</option>
+              </select>
+              <button type="button" id="btn-copy-json" class="btn btn-ghost">Copy JSON</button>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <!-- Term Sheet Form -->
+            <form id="pricer-form" class="card form-card" novalidate>
+              <div class="card-title">TERM SHEET</div>
+
+              <div class="form-grid">
+                <div class="field">
+                  <label for="ts-id">Identifier</label>
+                  <input id="ts-id" class="input" type="text" value="INE001A07001" required />
+                  <span class="field-error" id="err-ts-id"></span>
+                </div>
+                <div class="field">
+                  <label for="ts-currency">Currency</label>
+                  <input id="ts-currency" class="input" type="text" maxlength="3" value="INR" required />
+                  <span class="field-error" id="err-ts-currency"></span>
+                </div>
+                <div class="field">
+                  <label for="ts-face">Face Value</label>
+                  <input id="ts-face" class="input mono-input" type="number" step="any" value="100" required />
+                  <span class="field-error" id="err-ts-face"></span>
+                </div>
+                <div class="field">
+                  <label for="ts-coupon">Coupon %</label>
+                  <input id="ts-coupon" class="input mono-input" type="number" step="any" value="8.25" required />
+                  <span class="field-error" id="err-ts-coupon"></span>
+                </div>
+                <div class="field">
+                  <label for="ts-freq">Frequency</label>
+                  <select id="ts-freq" class="input">
+                    <option value="1">Annual</option>
+                    <option value="2" selected>Semi</option>
+                    <option value="4">Quarterly</option>
+                    <option value="12">Monthly</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="ts-daycount">Day Count</label>
+                  <select id="ts-daycount" class="input">
+                    <option value="ACT/365F" selected>ACT/365F</option>
+                    <option value="ACT/360">ACT/360</option>
+                    <option value="30/360 US">30/360 US</option>
+                    <option value="30E/360">30E/360</option>
+                    <option value="ACT/ACT ISDA">ACT/ACT ISDA</option>
+                    <option value="ACT/ACT ICMA">ACT/ACT ICMA</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="ts-issue">Issue Date</label>
+                  <input id="ts-issue" class="input mono-input" type="date" value="2024-01-15" required />
+                  <span class="field-error" id="err-ts-issue"></span>
+                </div>
+                <div class="field">
+                  <label for="ts-maturity">Maturity Date</label>
+                  <input id="ts-maturity" class="input mono-input" type="date" value="2031-01-15" required />
+                  <span class="field-error" id="err-ts-maturity"></span>
+                </div>
+                <div class="field">
+                  <label for="ts-first-cpn">First Coupon (Stub)</label>
+                  <input id="ts-first-cpn" class="input mono-input" type="date" value="" />
+                </div>
+                <div class="field">
+                  <label for="ts-last-reg">Last Regular (Stub)</label>
+                  <input id="ts-last-reg" class="input mono-input" type="date" value="" />
+                </div>
+                <div class="field">
+                  <label for="ts-bdc">BDC</label>
+                  <select id="ts-bdc" class="input">
+                    <option value="Modified Following" selected>Mod Foll</option>
+                    <option value="Following">Following</option>
+                    <option value="Preceding">Preceding</option>
+                    <option value="Unadjusted">Unadjusted</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="ts-compounding">Compounding</label>
+                  <select id="ts-compounding" class="input">
+                    <option value="periodic" selected>Periodic</option>
+                    <option value="annual">Annual</option>
+                    <option value="continuous">Continuous</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="ts-settlement">Settlement Date</label>
+                  <input id="ts-settlement" class="input mono-input" type="date" value="2026-12-03" required />
+                  <span class="field-error" id="err-ts-settlement"></span>
+                </div>
+                <div class="field checkbox-field">
+                  <label for="ts-eom">
+                    <input id="ts-eom" type="checkbox" checked /> End-of-Month (EOM)
+                  </label>
+                </div>
+              </div>
+
+              <div class="solve-box">
+                <div class="solve-toggle" role="radiogroup" aria-label="Solve for mode">
+                  <span class="solve-label">Solve for:</span>
+                  <label class="radio-pill">
+                    <input type="radio" name="solve-for" value="price" checked /> Price (from Yield)
+                  </label>
+                  <label class="radio-pill">
+                    <input type="radio" name="solve-for" value="yield" /> Yield (from Price)
+                  </label>
+                </div>
+
+                <div class="form-grid solve-inputs">
+                  <div class="field" id="wrap-yield-input">
+                    <label for="ts-yield">Yield %</label>
+                    <input id="ts-yield" class="input mono-input" type="number" step="any" value="8.61" />
+                    <span class="field-error" id="err-ts-yield"></span>
+                  </div>
+                  <div class="field hidden" id="wrap-price-input">
+                    <label for="ts-target-price">Target Clean Price</label>
+                    <input id="ts-target-price" class="input mono-input" type="number" step="any" value="98.7342" />
+                    <span class="field-error" id="err-ts-target-price"></span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="form-actions">
+                <button type="submit" id="btn-calculate" class="btn btn-primary">Calculate</button>
+                <span id="pricer-status" class="status-text" aria-live="polite"></span>
+              </div>
+            </form>
+
+            <!-- Results Panel -->
+            <div class="card result-card">
+              <div class="card-header-row">
+                <div class="card-title">RESULT</div>
+                <div class="inline-actions">
+                  <button type="button" class="btn btn-ghost btn-sm" id="jump-cashflows">Cash flows</button>
+                  <button type="button" class="btn btn-ghost btn-sm" id="jump-risk">Risk audit</button>
+                </div>
+              </div>
+
+              <div id="pricer-empty" class="empty-state hidden">Enter term sheet parameters and click Calculate.</div>
+              <div id="pricer-loading" class="loading-state hidden">Pricing bond...</div>
+
+              <div id="pricer-results">
+                <div class="kpi-grid">
+                  <div class="kpi-tile">
+                    <span class="kpi-label">Clean Price</span>
+                    <span class="kpi-value mono" id="res-clean">—</span>
+                  </div>
+                  <div class="kpi-tile">
+                    <span class="kpi-label">Accrued Interest</span>
+                    <span class="kpi-value mono" id="res-accrued">—</span>
+                  </div>
+                  <div class="kpi-tile">
+                    <span class="kpi-label">Dirty Price</span>
+                    <span class="kpi-value mono" id="res-dirty">—</span>
+                  </div>
+                  <div class="kpi-tile">
+                    <span class="kpi-label">YTM</span>
+                    <span class="kpi-value mono" id="res-ytm">—</span>
+                  </div>
+                  <div class="kpi-tile">
+                    <span class="kpi-label">Mod Duration</span>
+                    <span class="kpi-value mono" id="res-moddur">—</span>
+                  </div>
+                  <div class="kpi-tile">
+                    <span class="kpi-label">Convexity</span>
+                    <span class="kpi-value mono" id="res-cvx">—</span>
+                  </div>
+                  <div class="kpi-tile">
+                    <span class="kpi-label">DV01 (/100 face)</span>
+                    <span class="kpi-value mono" id="res-dv01">—</span>
+                  </div>
+                  <div class="kpi-tile">
+                    <span class="kpi-label">Solver / Mode</span>
+                    <span class="kpi-value mono" id="res-meta">—</span>
+                  </div>
+                </div>
+
+                <div class="chart-box">
+                  <div class="chart-title">Price vs Yield Curve</div>
+                  <canvas id="chart-pricer-py" height="190"></canvas>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SCREEN 2: CASH FLOWS -->
+        <section id="screen-cashflows" class="screen" aria-labelledby="title-cashflows">
+          <div class="screen-header">
+            <h2 id="title-cashflows">Cash-Flow &amp; Audit Table</h2>
+            <div class="header-actions">
+              <button type="button" id="btn-export-cf-csv" class="btn btn-primary">Export CSV</button>
+            </div>
+          </div>
+          <div class="card">
+            <div id="cf-empty" class="empty-state hidden">Calculate a bond on the Pricer screen to inspect cash flows.</div>
+            <div class="table-wrap">
+              <table class="data-table" id="cf-table">
+                <thead>
+                  <tr>
+                    <th>#</th>
+                    <th>Accrual Start</th>
+                    <th>Accrual End</th>
+                    <th>Payment Date</th>
+                    <th>Stub</th>
+                    <th class="num">DCF</th>
+                    <th class="num">Coupon</th>
+                    <th class="num">Principal</th>
+                    <th class="num">DF</th>
+                    <th class="num">PV</th>
+                  </tr>
+                </thead>
+                <tbody id="cf-tbody"></tbody>
+                <tfoot id="cf-tfoot"></tfoot>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- SCREEN 3: RISK & SENSITIVITY -->
+        <section id="screen-risk" class="screen" aria-labelledby="title-risk">
+          <div class="screen-header">
+            <h2 id="title-risk">Risk &amp; Sensitivity</h2>
+            <button type="button" id="btn-refresh-risk" class="btn btn-primary">Recompute Risk</button>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-title">PRICE-YIELD CURVE &amp; TAYLOR APPROXIMATIONS</div>
+              <div class="slider-bar">
+                <label for="risk-shock-slider">Yield Shock: <strong class="mono" id="risk-shock-label">+50 bp</strong></label>
+                <input id="risk-shock-slider" type="range" min="-300" max="300" step="25" value="50" />
+              </div>
+              <div class="kpi-grid kpi-grid-3">
+                <div class="kpi-tile">
+                  <span class="kpi-label">Exact ΔP</span>
+                  <span class="kpi-value mono" id="risk-exact-dp">—</span>
+                </div>
+                <div class="kpi-tile">
+                  <span class="kpi-label">Duration-Only ΔP</span>
+                  <span class="kpi-value mono" id="risk-dur-dp">—</span>
+                </div>
+                <div class="kpi-tile">
+                  <span class="kpi-label">Dur + Cvx ΔP</span>
+                  <span class="kpi-value mono" id="risk-durcvx-dp">—</span>
+                </div>
+              </div>
+              <div class="chart-box">
+                <canvas id="chart-risk-curve" height="220"></canvas>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-title">ANALYTIC VS BUMP-AND-REPRICE VERIFICATION (1 BP CENTRAL DIFF)</div>
+              <div id="risk-badge-bar" class="badge-bar"></div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Measure</th>
+                      <th class="num">Analytic</th>
+                      <th class="num">Bump-and-Reprice</th>
+                      <th class="num">Abs Diff</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="risk-compare-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SCREEN 4: BATCH -->
+        <section id="screen-batch" class="screen" aria-labelledby="title-batch">
+          <div class="screen-header">
+            <h2 id="title-batch">Batch Pricing Engine</h2>
+            <div class="header-actions">
+              <button type="button" id="btn-batch-sample" class="btn btn-primary">Run Sample 1,000 Bonds</button>
+              <button type="button" id="btn-batch-dl-csv" class="btn btn-ghost" disabled>Download CSV</button>
+              <button type="button" id="btn-batch-dl-ndjson" class="btn btn-ghost" disabled>Download NDJSON</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div id="batch-dropzone" class="dropzone" tabindex="0" role="button" aria-label="Drop CSV or NDJSON batch file or click to browse">
+              <p>Drag &amp; drop a bond portfolio <strong>.csv</strong> or <strong>.ndjson</strong> file here, or click to select.</p>
+              <input id="batch-file-input" type="file" accept=".csv,.ndjson,.jsonl" class="sr-only" />
+            </div>
+            <div id="batch-progress-wrap" class="progress-wrap hidden">
+              <div class="progress-bar" id="batch-progress-bar"></div>
+            </div>
+          </div>
+
+          <div class="summary-cards" id="batch-summary-cards">
+            <div class="kpi-tile"><span class="kpi-label">Processed</span><span class="kpi-value mono" id="b-sum-total">0</span></div>
+            <div class="kpi-tile"><span class="kpi-label">Succeeded</span><span class="kpi-value mono text-pos" id="b-sum-ok">0</span></div>
+            <div class="kpi-tile"><span class="kpi-label">Errors</span><span class="kpi-value mono text-neg" id="b-sum-err">0</span></div>
+            <div class="kpi-tile"><span class="kpi-label">Throughput</span><span class="kpi-value mono" id="b-sum-bps">—</span></div>
+            <div class="kpi-tile"><span class="kpi-label">Elapsed</span><span class="kpi-value mono" id="b-sum-elapsed">—</span></div>
+            <div class="kpi-tile"><span class="kpi-label">Output Hash</span><span class="kpi-value mono" id="b-sum-hash">—</span></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header-row">
+              <div class="card-title">BATCH RESULTS (VIRTUALIZED VIEW)</div>
+              <div class="inline-actions">
+                <button type="button" class="btn btn-ghost btn-sm" id="batch-prev-page" disabled>Prev</button>
+                <span class="mono status-text" id="batch-page-info">0–0 of 0</span>
+                <button type="button" class="btn btn-ghost btn-sm" id="batch-next-page" disabled>Next</button>
+              </div>
+            </div>
+            <div id="batch-empty" class="empty-state">Upload a CSV/NDJSON file or run the 1,000-bond sample portfolio.</div>
+            <div class="table-wrap">
+              <table class="data-table" id="batch-table">
+                <thead>
+                  <tr>
+                    <th class="num">Row</th>
+                    <th>Identifier</th>
+                    <th>Status</th>
+                    <th class="num">Clean</th>
+                    <th class="num">Accrued</th>
+                    <th class="num">Dirty</th>
+                    <th class="num">YTM</th>
+                    <th class="num">Mod Dur</th>
+                    <th class="num">DV01</th>
+                    <th>Error Code / Message</th>
+                  </tr>
+                </thead>
+                <tbody id="batch-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- SCREEN 5: ELASTICITY -->
+        <section id="screen-elasticity" class="screen" aria-labelledby="title-elasticity">
+          <div class="screen-header">
+            <h2 id="title-elasticity">Price &amp; Demand Elasticity</h2>
+            <div class="tab-bar" role="tablist">
+              <button type="button" class="tab-btn active" role="tab" aria-selected="true" data-elast-tab="py">Price-Yield Elasticity</button>
+              <button type="button" class="tab-btn" role="tab" aria-selected="false" data-elast-tab="demand">Demand Elasticity</button>
+            </div>
+          </div>
+
+          <div id="elast-tab-py" class="elast-panel active">
+            <div class="card">
+              <div class="kpi-grid kpi-grid-3">
+                <div class="kpi-tile">
+                  <span class="kpi-label">Price-Yield Elasticity (ε = -ModDur · y)</span>
+                  <span class="kpi-value mono" id="el-py-eps">—</span>
+                </div>
+                <div class="kpi-tile">
+                  <span class="kpi-label">Modified Duration</span>
+                  <span class="kpi-value mono" id="el-py-dur">—</span>
+                </div>
+                <div class="kpi-tile">
+                  <span class="kpi-label">Convexity</span>
+                  <span class="kpi-value mono" id="el-py-cvx">—</span>
+                </div>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th class="num">Shock (bp)</th>
+                      <th class="num">Yield %</th>
+                      <th class="num">Exact Dirty</th>
+                      <th class="num">Exact ΔP</th>
+                      <th class="num">Dur-Only Error</th>
+                      <th class="num">Dur+Cvx Error</th>
+                    </tr>
+                  </thead>
+                  <tbody id="el-py-tbody"></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+
+          <div id="elast-tab-demand" class="elast-panel hidden">
+            <div class="two-col">
+              <div class="card">
+                <div class="card-header-row">
+                  <div class="card-title">LOG-LOG DEMAND OLS FIT (log Q = a + ε log P)</div>
+                  <button type="button" id="btn-load-demand" class="btn btn-primary btn-sm">Fit Sample RFQ Data</button>
+                </div>
+                <div class="kpi-grid">
+                  <div class="kpi-tile"><span class="kpi-label">Elasticity (ε)</span><span class="kpi-value mono" id="el-dem-eps">—</span></div>
+                  <div class="kpi-tile"><span class="kpi-label">95% Bootstrap CI</span><span class="kpi-value mono" id="el-dem-ci">—</span></div>
+                  <div class="kpi-tile"><span class="kpi-label">R²</span><span class="kpi-value mono" id="el-dem-r2">—</span></div>
+                  <div class="kpi-tile"><span class="kpi-label">Suggested Revenue Band</span><span class="kpi-value mono" id="el-dem-band">—</span></div>
+                </div>
+                <div id="el-dem-rationale" class="note-box"></div>
+                <div class="assumptions-box">
+                  <strong>Model Assumptions:</strong>
+                  <ul id="el-dem-assumptions"></ul>
+                </div>
+              </div>
+              <div class="card">
+                <div class="card-title">SCATTER &amp; FITTED DEMAND LINE (LOG AXES)</div>
+                <div class="chart-box">
+                  <canvas id="chart-demand-fit" height="260"></canvas>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SCREEN 6: CURVE -->
+        <section id="screen-curve" class="screen" aria-labelledby="title-curve">
+          <div class="screen-header">
+            <h2 id="title-curve">Zero Curve &amp; Z-Spread</h2>
+            <div class="header-actions">
+              <label for="curve-interp-select">Interpolation:</label>
+              <select id="curve-interp-select" class="input">
+                <option value="linear_zero" selected>Linear on Zero Rates</option>
+                <option value="log_linear_df">Log-Linear on Discount Factors</option>
+              </select>
+              <button type="button" id="btn-price-curve" class="btn btn-primary">Price Active Bond on Curve</button>
+            </div>
+          </div>
+
+          <div class="two-col">
+            <div class="card">
+              <div class="card-title">ZERO RATES &amp; DISCOUNT FACTORS</div>
+              <div class="chart-box">
+                <canvas id="chart-curve" height="230"></canvas>
+              </div>
+            </div>
+            <div class="card">
+              <div class="card-title">CURVE PRICING &amp; Z-SPREAD CALCULATOR</div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="zspread-price">Target Clean Price</label>
+                  <input id="zspread-price" class="input mono-input" type="number" step="any" value="98.7342" />
+                </div>
+                <div class="field align-end">
+                  <button type="button" id="btn-calc-zspread" class="btn btn-primary">Solve Z-Spread</button>
+                </div>
+              </div>
+              <div class="kpi-grid">
+                <div class="kpi-tile"><span class="kpi-label">Curve Clean Price</span><span class="kpi-value mono" id="cur-clean">—</span></div>
+                <div class="kpi-tile"><span class="kpi-label">Curve Dirty Price</span><span class="kpi-value mono" id="cur-dirty">—</span></div>
+                <div class="kpi-tile"><span class="kpi-label">Z-Spread (bp)</span><span class="kpi-value mono" id="cur-zspread">—</span></div>
+                <div class="kpi-tile"><span class="kpi-label">Curve Snapshot Hash</span><span class="kpi-value mono" id="cur-hash">—</span></div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- SCREEN 7: VERIFICATION DASHBOARD -->
+        <section id="screen-verify" class="screen" aria-labelledby="title-verify">
+          <div class="screen-header">
+            <h2 id="title-verify">Invariant Verification Dashboard</h2>
+            <button type="button" id="btn-run-verify" class="btn btn-primary">Run Invariant Suite</button>
+          </div>
+
+          <div class="summary-cards">
+            <div class="kpi-tile"><span class="kpi-label">Overall Status</span><span class="kpi-value" id="v-overall">—</span></div>
+            <div class="kpi-tile"><span class="kpi-label">Invariants Passed</span><span class="kpi-value mono" id="v-passed">—</span></div>
+            <div class="kpi-tile"><span class="kpi-label">Cases Tested</span><span class="kpi-value mono" id="v-cases">—</span></div>
+            <div class="kpi-tile"><span class="kpi-label">Total Runtime</span><span class="kpi-value mono" id="v-runtime">—</span></div>
+          </div>
+
+          <div class="card">
+            <div id="verify-empty" class="empty-state">Click "Run Invariant Suite" to empirically prove all 13 PRD invariants via GET /verify.</div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="num">#</th>
+                    <th>Invariant</th>
+                    <th>Status</th>
+                    <th class="num">Cases</th>
+                    <th class="num">Runtime (ms)</th>
+                    <th>Proof / Max Residual</th>
+                  </tr>
+                </thead>
+                <tbody id="verify-tbody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+  <script src="/static/app.js"></script>
+</body>
+</html>
