@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools==81.0.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "bondengine"
+version = "0.1.0"
+description = "Deterministic, high-throughput fixed-income bond pricing engine"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = [
+  "numpy==2.2.6",
+  "pydantic==2.13.4",
+  "fastapi==0.111.0",
+  "uvicorn==0.30.1",
+]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+  "unit: fast deterministic unit tests",
+  "golden: published ISDA/ICMA golden vector tests",
+  "property: Hypothesis property-based tests",
+  "invariant: mathematical and system invariants",
+  "api: FastAPI endpoint tests",
+]
