@@ -403,7 +403,7 @@ class BondTermSheet(BaseModel):
                 total_principal += step.principal_amount
 
             expected_total = self.face_value * (self.redemption_percent / 100.0)
-            tol = 1e-6 * max(1.0, expected_total)
+            tol = 1e-9 * max(1.0, expected_total)
             if abs(total_principal - expected_total) > tol:
                 raise BondEngineError(
                     ErrorCode.INVALID_AMORTIZATION,

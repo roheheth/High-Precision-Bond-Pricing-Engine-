@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal, ROUND_HALF_EVEN, ROUND_HALF_UP
+from decimal import Decimal, ROUND_HALF_EVEN, ROUND_HALF_UP, localcontext
 from enum import Enum
 
 from bondengine.domain.errors import BondEngineError, ErrorCode
@@ -61,10 +61,16 @@ def round_price(
     """Round a quoted price deterministically using Decimal quantize (default ROUND_HALF_UP)."""
     if not math.isfinite(value):
         raise BondEngineError(ErrorCode.INVALID_PRICE, f"Cannot round non-finite price {value!r}.")
+    if abs(value) >= 1e16:
+        # Beyond 2^53 (~9e15), IEEE-754 float64 has no fractional bits; normalize -0.0 cleanly.
+        return 0.0 if value == 0.0 else float(value)
     mode = ROUND_HALF_UP if rounding == RoundingMode.HALF_UP else ROUND_HALF_EVEN
     quant = Decimal("1").scaleb(-decimals)
-    rounded = Decimal(str(value)).quantize(quant, rounding=mode)
-    return float(rounded)
+    with localcontext() as ctx:
+        ctx.prec = 50
+        rounded = Decimal(str(value)).quantize(quant, rounding=mode)
+    out = float(rounded)
+    return 0.0 if out == 0.0 else out
 
 
 @dataclass(frozen=True)
@@ -150,11 +156,9 @@ def discount_factor_from_yield(
     if y == 0.0:
         return 1.0
     if compounding == Compounding.PERIODIC:
-        base = 1.0 + y / float(frequency)
-        return math.exp(-time_in_periods * math.log(base))
+        return math.exp(-time_in_periods * math.log1p(y / float(frequency)))
     if compounding == Compounding.ANNUAL:
-        base = 1.0 + y
-        return math.exp(-time_in_years * math.log(base))
+        return math.exp(-time_in_years * math.log1p(y))
     return math.exp(-y * time_in_years)
 
 

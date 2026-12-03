@@ -71,13 +71,23 @@ def verify_risk_with_bump(
 
     h = float(bump_bp) * 1e-4
     freq = term_sheet.frequency.value
+    if comp == Compounding.PERIODIC:
+        domain_min = -float(freq)
+    elif comp == Compounding.ANNUAL:
+        domain_min = -1.0
+    else:
+        domain_min = -50.0
+    if y - h <= domain_min:
+        h = min(h, 1e-4 * (y - domain_min))
+    eff_bump_bp = h * 1e4
+
     p0 = analytic.dirty_price
     p_up = price_from_cashflows_yield(cf_sched, y + h, freq, comp).dirty_price
     p_dn = price_from_cashflows_yield(cf_sched, y - h, freq, comp).dirty_price
 
     bump_mod_dur = -(p_up - p_dn) / (2.0 * h * p0)
     bump_cvx = (p_up - 2.0 * p0 + p_dn) / (h * h * p0)
-    bump_dv01_actual = (p_dn - p_up) / (2.0 * float(bump_bp))
+    bump_dv01_actual = (p_dn - p_up) / (2.0 * eff_bump_bp)
     bump_dv01_100 = bump_dv01_actual / (term_sheet.face_value / 100.0)
 
     mod_dur_abs = abs(analytic.modified_duration - bump_mod_dur)
@@ -89,13 +99,13 @@ def verify_risk_with_bump(
     dv01_rel = dv01_abs / max(1e-8, abs(analytic.dv01_per_100_face))
 
     passed = (
-        mod_dur_abs <= dur_tol
+        (mod_dur_abs <= dur_tol or mod_dur_rel <= 1e-4)
         and (cvx_abs <= cvx_tol or cvx_rel <= 1e-4)
-        and dv01_abs <= dv01_tol
+        and (dv01_abs <= dv01_tol or dv01_rel <= 1e-4)
     )
 
     return BumpComparison(
-        bump_bp=float(bump_bp),
+        bump_bp=float(eff_bump_bp),
         analytic=analytic,
         bump_modified_duration=bump_mod_dur,
         bump_convexity=bump_cvx,

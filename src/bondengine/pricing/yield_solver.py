@@ -143,7 +143,6 @@ def _find_bracket(
             break
         candidate = max(domain_min + 1e-12, lo - step)
         if candidate <= domain_min + 1e-12:
-            # Approach domain boundary carefully without underflow/overflow.
             candidate = domain_min + 0.5 * (lo - domain_min)
         if candidate == lo:
             break
@@ -154,6 +153,24 @@ def _find_bracket(
         if math.isfinite(f_cand):
             lo = candidate
             f_lo = f_cand
+        else:
+            # Overflowed (+inf): binary-shrink between candidate and lo to find finite f >= 0.
+            bad_left = candidate
+            for _ in range(30):
+                mid = 0.5 * (bad_left + lo)
+                if mid == lo or mid == bad_left:
+                    break
+                try:
+                    f_mid = fn(mid)
+                except OverflowError:
+                    f_mid = math.inf
+                if math.isfinite(f_mid):
+                    lo = mid
+                    f_lo = f_mid
+                    if f_lo >= 0.0:
+                        break
+                else:
+                    bad_left = mid
         step *= 2.0
 
     # Step right if f_hi > 0 (need smaller price -> higher yield).

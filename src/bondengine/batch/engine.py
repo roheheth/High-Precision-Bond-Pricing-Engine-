@@ -156,11 +156,11 @@ def _vectorized_yield_dfs(
 
     mask_per = (c_cf == 0) & (y_cf != 0.0)
     if np.any(mask_per):
-        log_df[mask_per] = -cf_t_periods[mask_per] * np.log(1.0 + y_cf[mask_per] / f_cf[mask_per])
+        log_df[mask_per] = -cf_t_periods[mask_per] * np.log1p(y_cf[mask_per] / f_cf[mask_per])
 
     mask_ann = (c_cf == 1) & (y_cf != 0.0)
     if np.any(mask_ann):
-        log_df[mask_ann] = -cf_t_years[mask_ann] * np.log(1.0 + y_cf[mask_ann])
+        log_df[mask_ann] = -cf_t_years[mask_ann] * np.log1p(y_cf[mask_ann])
 
     mask_cont = (c_cf == 2) & (y_cf != 0.0)
     if np.any(mask_cont):

@@ -15,6 +15,7 @@ from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
 
 from bondengine import __version__
 from bondengine.api.schemas import (
@@ -462,7 +463,14 @@ async def post_batch(
                 ErrorCode.BATCH_SIZE_LIMIT_EXCEEDED,
                 f"Uploaded batch file exceeds {_MAX_UPLOAD_BYTES} bytes.",
             )
-        text = raw_bytes.decode("utf-8", errors="strict")
+        try:
+            text = raw_bytes.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as exc:
+            raise BondEngineError(
+                ErrorCode.INVALID_INPUT,
+                f"Uploaded batch file is not valid UTF-8 text: {exc}",
+                fix_hint="Encode batch CSV/NDJSON files as UTF-8.",
+            ) from exc
         filename = (file.filename or "").lower()
         if curve_json and curve_json.strip():
             curve = ZeroCurve.from_json(curve_json)
@@ -493,7 +501,15 @@ async def post_batch(
         body = await request.body()
         if len(body) > _MAX_UPLOAD_BYTES:
             raise BondEngineError(ErrorCode.BATCH_SIZE_LIMIT_EXCEEDED, "JSON batch body exceeds size limit.")
-        payload = BatchJsonRequestSchema.model_validate_json(body)
+        try:
+            payload = BatchJsonRequestSchema.model_validate_json(body)
+        except ValidationError as exc:
+            raise BondEngineError(
+                ErrorCode.INVALID_INPUT,
+                f"Invalid JSON batch payload: {exc.errors()[0].get('msg', 'validation failed')}",
+                fix_hint="Send {\"items\": [...]} with valid JSON and at least 1 row.",
+                details={"validation_errors": exc.errors(include_input=False)},
+            ) from exc
         if payload.curve is not None:
             curve = _to_curve(payload.curve)
         for idx, item in enumerate(payload.items):
