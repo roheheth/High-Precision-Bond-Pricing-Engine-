@@ -1,9 +1,27 @@
 # AI Audit Log — BondEngine
 
-This log records genuine AI mistakes encountered, diagnosed, and fixed during development (to be verified and finalized by the project owner for live technical defense).
+This log records genuine AI mistakes encountered, diagnosed, and fixed during development, verified against code and regression tests.
 
-## Entry Template
-- **Phase / Date:**
-- **Symptom:**
-- **Root Cause Diagnosis:**
-- **Fix & Regression Test:**
+## 1. Catastrophic Cancellation Near y = 0 in Discount Factor Math
+- **Phase / Date:** Phase 7 (Hardening) — 2026-12-03
+- **Symptom:** For a 100-year bond (`face_value=1,000,000`) at tiny yield `y = 1e-14`, `price_from_yield` differed from the 50-digit `Decimal` oracle by `7.45e-8`, violating the `1e-9` parity requirement.
+- **Root Cause Diagnosis:** `discount_factor_from_yield` in `src/bondengine/pricing/pricer.py` (and `_vectorized_yield_dfs` in `src/bondengine/batch/engine.py`) computed `math.log(1.0 + y / frequency)`. Adding `1.0 + 5e-15` in IEEE-754 `float64` rounds away ~10% of the small yield term before taking `log`, and the 200-period exponent amplifies that error.
+- **Fix & Regression Test:** Replaced `math.log(1.0 + x)` with `math.log1p(x)` (and `np.log1p` in the vectorized batch path). Added `test_defect_log1p_precision_near_zero_yield_huge_face` in `tests/unit/test_hardening_regressions.py` (failed before fix, passed after).
+
+## 2. `Decimal.quantize` Crash on Huge Prices & `-0.0` Leakage
+- **Phase / Date:** Phase 7 (Hardening) — 2026-12-03
+- **Symptom:** `round_price(9.98e226, 4)` raised `decimal.InvalidOperation` on extreme negative-yield 100-year bonds, and `round_price(-1e-12, 4)` returned `-0.0`.
+- **Root Cause Diagnosis:** `Decimal(str(value)).quantize(Decimal("0.0001"))` used Python's default 28-digit `Decimal` precision context, which overflows whenever the integer part exceeds 24 digits, and did not normalize negative zero.
+- **Fix & Regression Test:** Added an early guard for `abs(value) >= 1e16` (where `float64` already has no fractional precision), ran `quantize` inside `localcontext(prec=50)`, and normalized `-0.0` to `0.0` in `src/bondengine/pricing/pricer.py`. Verified via `test_defect_round_price_no_negative_zero` and `test_defect_yield_solver_extreme_negative_yield_bracket_overflow`.
+
+## 3. FastAPI `model_dump()` Overwriting Default `HolidayCalendar` with `None`
+- **Phase / Date:** Phase 5 (API) — 2026-12-03
+- **Symptom:** `POST /price`, `/yield`, `/schedule`, and `/risk` all returned HTTP `400 INVALID_TERM_SHEET` (`holiday_calendar must be a HolidayCalendar or dict, got NoneType`) when `holiday_calendar` was omitted in JSON.
+- **Root Cause Diagnosis:** `TermSheetPayloadSchema` declared `holiday_calendar: dict | None = None`, and `_to_term_sheet()` called `payload.model_dump()` without `exclude_none=True`, passing `"holiday_calendar": None` into `parse_term_sheet()` instead of letting `BondTermSheet`'s default factory run.
+- **Fix & Regression Test:** Updated `_to_term_sheet` in `src/bondengine/api/app.py` to `payload.model_dump(exclude_none=True)`. Verified with `tests/api/test_api_and_cli.py`.
+
+## 4. Unhandled `500` Error on Malformed JSON in `/batch` (`bytes` in Pydantic Errors)
+- **Phase / Date:** Phase 7 (Hardening) — 2026-12-03
+- **Symptom:** Sending invalid JSON bytes (`{not valid json`) to `POST /batch` crashed with `TypeError: Object of type bytes is not JSON serializable` instead of returning a typed `400`/`422` error.
+- **Root Cause Diagnosis:** `post_batch()` read raw `await request.body()` manually to support both JSON and multipart CSV uploads, bypassing FastAPI's `RequestValidationError` handler. Calling `BatchJsonRequestSchema.model_validate_json(body)` raised `pydantic.ValidationError` containing raw `bytes` (`input_value=b'...'`), which crashed `JSONResponse`.
+- **Fix & Regression Test:** Wrapped `model_validate_json(body)` in `try/except ValidationError` using `exc.errors(include_input=False)` and converted it (plus `UnicodeDecodeError` on binary uploads) into typed `BondEngineError(ErrorCode.INVALID_INPUT, ...)`. Verified via `test_defect_batch_malformed_json_and_non_utf8_upload_return_typed_errors`.
