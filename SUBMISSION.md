@@ -1,7 +1,7 @@
 **Submission Header:** Problem 1 – High-Precision Bond Pricing Engine  
 **Candidate Name:** [Full Name]  
 **Institution & Roll Identifier:** [College Name | Roll Number]  
-**GitHub Repository Link:** [URL]  
+**GitHub Repository Link:** https://github.com/roheheth/High-Precision-Bond-Pricing-Engine-  
 **Target Commit Hash:** [Commit SHA]
 
 ## 1. Problem Definition
