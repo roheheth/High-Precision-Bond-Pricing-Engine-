@@ -1,6 +1,6 @@
 **Submission Header:** Problem 1 – High-Precision Bond Pricing Engine  
-**Candidate Name:** [Full Name]  
-**Institution & Roll Identifier:** [College Name | Roll Number]  
+**Candidate Name:** Rohith Elindram  
+**Institution & Roll Identifier:** Vellore Institute of Technology | 23BCT0100  
 **GitHub Repository Link:** https://github.com/roheheth/High-Precision-Bond-Pricing-Engine-  
 **Target Commit Hash:** 0f14a5fa5b3cc6eb30b651742c44f4e4e80873a1
 
