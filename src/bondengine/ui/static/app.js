@@ -20,6 +20,15 @@
     return Number(val).toFixed(decimals);
   }
 
+  function escapeHtml(value) {
+    return String(value ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
   function showError(errObj) {
     const banner = $("global-error");
     const code = errObj?.code || "ERROR";
@@ -283,27 +292,27 @@
       const tr = document.createElement("tr");
       if (r.is_stub) tr.classList.add("stub-row");
       tr.innerHTML = `
-        <td class="mono">${r.period_index + 1}</td>
-        <td class="mono">${r.accrual_start}</td>
-        <td class="mono">${r.accrual_end}</td>
-        <td class="mono">${r.payment_date}</td>
+        <td class="mono">${escapeHtml(r.period_index + 1)}</td>
+        <td class="mono">${escapeHtml(r.accrual_start)}</td>
+        <td class="mono">${escapeHtml(r.accrual_end)}</td>
+        <td class="mono">${escapeHtml(r.payment_date)}</td>
         <td>${r.is_stub ? '<span class="badge badge-warn">STUB</span>' : "Regular"}</td>
-        <td class="num">${fmtNum(r.day_count_fraction, 6)}</td>
-        <td class="num">${fmtNum(r.coupon_amount, 4)}</td>
-        <td class="num">${fmtNum(r.principal_amount, 4)}</td>
-        <td class="num">${fmtNum(r.discount_factor, 6)}</td>
-        <td class="num">${fmtNum(r.present_value, 4)}</td>
+        <td class="num">${escapeHtml(fmtNum(r.day_count_fraction, 6))}</td>
+        <td class="num">${escapeHtml(fmtNum(r.coupon_amount, 4))}</td>
+        <td class="num">${escapeHtml(fmtNum(r.principal_amount, 4))}</td>
+        <td class="num">${escapeHtml(fmtNum(r.discount_factor, 6))}</td>
+        <td class="num">${escapeHtml(fmtNum(r.present_value, 4))}</td>
       `;
       tbody.appendChild(tr);
     });
 
     tfoot.innerHTML = `
       <tr>
-        <td colspan="6">TOTALS (${rows.length} periods)</td>
-        <td class="num">${fmtNum(sumCpn, 4)}</td>
-        <td class="num">${fmtNum(sumPrin, 4)}</td>
+        <td colspan="6">TOTALS (${escapeHtml(rows.length)} periods)</td>
+        <td class="num">${escapeHtml(fmtNum(sumCpn, 4))}</td>
+        <td class="num">${escapeHtml(fmtNum(sumPrin, 4))}</td>
         <td class="num">—</td>
-        <td class="num">${fmtNum(sumPv, 4)}</td>
+        <td class="num">${escapeHtml(fmtNum(sumPv, 4))}</td>
       </tr>
     `;
   }
@@ -376,10 +385,10 @@
       .map(
         ([name, av, bv, diff, ok]) => `
         <tr>
-          <td>${name}</td>
-          <td class="num">${fmtNum(av, 6)}</td>
-          <td class="num">${fmtNum(bv, 6)}</td>
-          <td class="num">${Number(diff).toExponential(2)}</td>
+          <td>${escapeHtml(name)}</td>
+          <td class="num">${escapeHtml(fmtNum(av, 6))}</td>
+          <td class="num">${escapeHtml(fmtNum(bv, 6))}</td>
+          <td class="num">${escapeHtml(Number(diff).toExponential(2))}</td>
           <td>${ok ? '<span class="badge badge-pass">✓ PASS</span>' : '<span class="badge badge-fail">✕ FAIL</span>'}</td>
         </tr>
       `
@@ -534,16 +543,16 @@
         const errText = r.error ? `${r.error.code}: ${r.error.message}` : "—";
         return `
           <tr>
-            <td class="num">${r.row_index}</td>
-            <td class="mono">${r.identifier}</td>
+            <td class="num">${escapeHtml(r.row_index)}</td>
+            <td class="mono">${escapeHtml(r.identifier)}</td>
             <td>${badge}</td>
-            <td class="num">${fmtNum(r.clean_price, 4)}</td>
-            <td class="num">${fmtNum(r.accrued_interest, 4)}</td>
-            <td class="num">${fmtNum(r.dirty_price, 4)}</td>
-            <td class="num">${r.yield_value !== null ? fmtNum(r.yield_value * 100, 4) + "%" : "—"}</td>
-            <td class="num">${fmtNum(r.modified_duration, 4)}</td>
-            <td class="num">${fmtNum(r.dv01_per_100_face, 4)}</td>
-            <td>${errText}</td>
+            <td class="num">${escapeHtml(fmtNum(r.clean_price, 4))}</td>
+            <td class="num">${escapeHtml(fmtNum(r.accrued_interest, 4))}</td>
+            <td class="num">${escapeHtml(fmtNum(r.dirty_price, 4))}</td>
+            <td class="num">${r.yield_value !== null ? escapeHtml(fmtNum(r.yield_value * 100, 4) + "%") : "—"}</td>
+            <td class="num">${escapeHtml(fmtNum(r.modified_duration, 4))}</td>
+            <td class="num">${escapeHtml(fmtNum(r.dv01_per_100_face, 4))}</td>
+            <td>${escapeHtml(errText)}</td>
           </tr>
         `;
       })
@@ -612,12 +621,12 @@
         .map(
           (p) => `
           <tr>
-            <td class="num">${p.shock_bp}</td>
-            <td class="num">${fmtNum(p.shocked_yield * 100, 2)}%</td>
-            <td class="num">${fmtNum(p.exact_dirty_price, 4)}</td>
-            <td class="num">${fmtNum(p.exact_change, 4)}</td>
-            <td class="num">${fmtNum(p.duration_only_error, 6)}</td>
-            <td class="num">${fmtNum(p.duration_convexity_error, 6)}</td>
+            <td class="num">${escapeHtml(p.shock_bp)}</td>
+            <td class="num">${escapeHtml(fmtNum(p.shocked_yield * 100, 2))}%</td>
+            <td class="num">${escapeHtml(fmtNum(p.exact_dirty_price, 4))}</td>
+            <td class="num">${escapeHtml(fmtNum(p.exact_change, 4))}</td>
+            <td class="num">${escapeHtml(fmtNum(p.duration_only_error, 6))}</td>
+            <td class="num">${escapeHtml(fmtNum(p.duration_convexity_error, 6))}</td>
           </tr>
         `
         )
@@ -635,7 +644,7 @@
       $("el-dem-r2").textContent = fmtNum(data.r_squared, 4);
       $("el-dem-band").textContent = `[${fmtNum(data.suggested_price_band[0], 2)}, ${fmtNum(data.suggested_price_band[1], 2)}]`;
       $("el-dem-rationale").textContent = `${data.regime.toUpperCase()}: ${data.recommendation_rationale}`;
-      $("el-dem-assumptions").innerHTML = data.assumptions.map((a) => `<li>${a}</li>`).join("");
+      $("el-dem-assumptions").innerHTML = data.assumptions.map((a) => `<li>${escapeHtml(a)}</li>`).join("");
 
       if (typeof Chart !== "undefined" && data.points?.length) {
         destroyChart("demand");
@@ -677,7 +686,7 @@
     try {
       const data = await apiFetch(`/samples/curve?interpolation=${encodeURIComponent(interp)}`);
       state.lastCurve = data;
-      $("topbar-curve-chip").innerHTML = `Curve: <strong class="mono">${data.name} #${data.short_hash}</strong>`;
+      $("topbar-curve-chip").innerHTML = `Curve: <strong class="mono">${escapeHtml(data.name)} #${escapeHtml(data.short_hash)}</strong>`;
       $("cur-hash").textContent = "#" + data.short_hash;
       renderCurveChart(data);
     } catch (err) {
@@ -782,12 +791,12 @@
         .map(
           (inv) => `
           <tr>
-            <td class="num">${inv.id}</td>
-            <td>${inv.name}</td>
+            <td class="num">${escapeHtml(inv.id)}</td>
+            <td>${escapeHtml(inv.name)}</td>
             <td>${inv.passed ? '<span class="badge badge-pass">✓ PASS</span>' : '<span class="badge badge-fail">✕ FAIL</span>'}</td>
-            <td class="num">${inv.cases_tested}</td>
-            <td class="num">${fmtNum(inv.runtime_ms, 2)}</td>
-            <td class="mono">${inv.details}</td>
+            <td class="num">${escapeHtml(inv.cases_tested)}</td>
+            <td class="num">${escapeHtml(fmtNum(inv.runtime_ms, 2))}</td>
+            <td class="mono">${escapeHtml(inv.details)}</td>
           </tr>
         `
         )

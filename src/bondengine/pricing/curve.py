@@ -320,33 +320,70 @@ class ZeroCurve:
         )
 
     @classmethod
-    def from_json(cls, payload: str | Path | dict[str, Any]) -> ZeroCurve:
-        """Load a zero curve from a JSON file path, JSON string, or dictionary."""
-        if isinstance(payload, Path):
-            data = json.loads(payload.read_text(encoding="utf-8"))
-        elif isinstance(payload, str):
-            stripped = payload.strip()
-            if stripped.startswith("{"):
-                data = json.loads(stripped)
-            else:
-                data = json.loads(Path(stripped).read_text(encoding="utf-8"))
+    def from_json_file(cls, path: str | Path) -> ZeroCurve:
+        """Load a zero curve from a local JSON file path (trusted CLI/local usage only)."""
+        file_path = Path(path)
+        try:
+            text = file_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            raise BondEngineError(
+                ErrorCode.INVALID_CURVE,
+                f"Failed to read zero-curve JSON file {file_path}: {exc}",
+                fix_hint="Provide a readable UTF-8 JSON file containing curve points.",
+            ) from exc
+        return cls.from_json(text)
+
+    @classmethod
+    def from_json(cls, payload: str | dict[str, Any]) -> ZeroCurve:
+        """Load a zero curve from a JSON string or dictionary (no filesystem path reading)."""
+        if isinstance(payload, str):
+            try:
+                data = json.loads(payload)
+            except json.JSONDecodeError as exc:
+                raise BondEngineError(
+                    ErrorCode.INVALID_CURVE,
+                    f"Malformed zero-curve JSON string: {exc.msg}",
+                    fix_hint="Supply a valid JSON object containing 'as_of_date' and 'points'.",
+                ) from exc
         elif isinstance(payload, dict):
             data = payload
         else:
-            raise BondEngineError(ErrorCode.INVALID_CURVE, f"Unsupported curve JSON input: {type(payload).__name__}")
-
-        if "points" in data:
-            pts = [(float(p["tenor"]), float(p["rate"])) for p in data["points"]]
-        elif "tenors" in data and "zero_rates" in data:
-            pts = [(float(t), float(r)) for t, r in zip(data["tenors"], data["zero_rates"])]
-        else:
             raise BondEngineError(
                 ErrorCode.INVALID_CURVE,
-                "Curve JSON must contain 'points' or ('tenors' and 'zero_rates').",
+                f"Unsupported curve JSON input: {type(payload).__name__}",
+                fix_hint="Supply a JSON object string or dictionary.",
             )
+
+        if not isinstance(data, dict):
+            raise BondEngineError(
+                ErrorCode.INVALID_CURVE,
+                "Curve JSON payload must be a JSON object.",
+                fix_hint="Supply a JSON object with 'as_of_date' and 'points'.",
+            )
+
+        try:
+            if "points" in data:
+                pts = [(float(p["tenor"]), float(p["rate"])) for p in data["points"]]
+            elif "tenors" in data and "zero_rates" in data:
+                pts = [(float(t), float(r)) for t, r in zip(data["tenors"], data["zero_rates"])]
+            else:
+                raise BondEngineError(
+                    ErrorCode.INVALID_CURVE,
+                    "Curve JSON must contain 'points' or ('tenors' and 'zero_rates').",
+                )
+            as_of_raw = data["as_of_date"]
+        except BondEngineError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise BondEngineError(
+                ErrorCode.INVALID_CURVE,
+                f"Invalid zero-curve JSON structure: {exc}",
+                fix_hint="Provide 'as_of_date' (YYYY-MM-DD) and numeric 'points' [{tenor, rate}].",
+            ) from exc
+
         return cls.from_points(
             points=pts,
-            as_of_date=data["as_of_date"],
+            as_of_date=as_of_raw,
             name=str(data.get("name", "CURVE")),
             interpolation=data.get("interpolation", CurveInterpolation.LINEAR_ZERO),
         )

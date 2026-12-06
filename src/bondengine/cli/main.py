@@ -93,7 +93,7 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     curve = None
     if args.curve:
         c_path = Path(args.curve)
-        curve = ZeroCurve.from_json(c_path) if c_path.suffix.lower() == ".json" else ZeroCurve.from_csv(c_path)
+        curve = ZeroCurve.from_json_file(c_path) if c_path.suffix.lower() == ".json" else ZeroCurve.from_csv(c_path)
 
     res = run_batch(reqs, curve=curve)
     if args.output:

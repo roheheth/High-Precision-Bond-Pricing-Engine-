@@ -208,7 +208,7 @@ def test_verify_samples_and_typed_errors() -> None:
     assert client.get("/samples/curve").status_code == 200
     assert client.get("/samples/demand").status_code == 200
 
-    # Typed error 400
+    # Typed business-validation error -> 422
     r_err = client.post(
         "/price",
         json={
@@ -217,7 +217,7 @@ def test_verify_samples_and_typed_errors() -> None:
             "yield_value": 0.08,
         },
     )
-    assert r_err.status_code == 400
+    assert r_err.status_code == 422
     assert r_err.json()["error"]["code"] == "SETTLEMENT_AFTER_MATURITY"
 
 

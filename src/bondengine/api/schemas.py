@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class CurvePointSchema(BaseModel):
@@ -104,9 +104,17 @@ class DemandElasticityRequestSchema(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prices: list[float] = Field(..., min_length=3, max_length=50_000)
     quantities: list[float] = Field(..., min_length=3, max_length=50_000)
-    seed: int = 42
+    seed: int = Field(default=42, ge=0, le=2**32 - 1)
     n_bootstrap: int = Field(default=1000, ge=10, le=5000)
     ci_level: float = Field(default=0.95, gt=0.0, lt=1.0)
+
+    @model_validator(mode="after")
+    def _check_bootstrap_matrix_cap(self) -> DemandElasticityRequestSchema:
+        if len(self.prices) != len(self.quantities):
+            raise ValueError("prices and quantities must have equal length.")
+        if len(self.prices) * self.n_bootstrap > 50_000_000:
+            raise ValueError("n * n_bootstrap must be <= 50,000,000.")
+        return self
 
 
 class ZSpreadRequestSchema(BaseModel):

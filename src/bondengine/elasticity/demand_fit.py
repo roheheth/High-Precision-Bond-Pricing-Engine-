@@ -59,10 +59,19 @@ def fit_demand_elasticity(
             ErrorCode.INVALID_INPUT,
             f"At least 3 observations are required for demand elasticity OLS, got {len(prices)}.",
         )
-    if isinstance(seed, bool) or not isinstance(seed, int):
-        raise BondEngineError(ErrorCode.INVALID_INPUT, f"seed must be an integer, got {seed!r}.")
+    if isinstance(seed, bool) or not isinstance(seed, int) or seed < 0 or seed > (2**32 - 1):
+        raise BondEngineError(
+            ErrorCode.INVALID_INPUT,
+            f"seed must be an integer in [0, 2^32 - 1], got {seed!r}.",
+        )
     if isinstance(n_bootstrap, bool) or not isinstance(n_bootstrap, int) or n_bootstrap < 10:
         raise BondEngineError(ErrorCode.INVALID_INPUT, f"n_bootstrap must be >= 10, got {n_bootstrap!r}.")
+    if len(prices) * n_bootstrap > 50_000_000:
+        raise BondEngineError(
+            ErrorCode.INVALID_INPUT,
+            f"Bootstrap sample matrix n * n_bootstrap ({len(prices) * n_bootstrap:,}) exceeds cap 50,000,000.",
+            fix_hint="Reduce observation count or n_bootstrap so n * n_bootstrap <= 5e7.",
+        )
     if isinstance(ci_level, bool) or not (0.0 < ci_level < 1.0):
         raise BondEngineError(ErrorCode.INVALID_INPUT, f"ci_level must be in (0, 1), got {ci_level!r}.")
 
@@ -96,23 +105,32 @@ def fit_demand_elasticity(
     intercept_a = y_mean - epsilon * x_mean
     r_squared = (s_xy * s_xy) / (s_xx * s_yy) if s_yy > 1e-15 else 1.0
 
-    # Deterministic seeded pairs bootstrap (vectorized in chunks for speed and stability).
+    # Deterministic seeded pairs bootstrap processed in bounded ~2e6-element chunks.
     rng = np.random.default_rng(seed)
     n = len(p_arr)
-    idx = rng.integers(0, n, size=(n_bootstrap, n))
-    xb = log_p[idx]
-    yb = log_q[idx]
-    xb_mean = np.mean(xb, axis=1, keepdims=True)
-    yb_mean = np.mean(yb, axis=1, keepdims=True)
-    dxb = xb - xb_mean
-    dyb = yb - yb_mean
-    sxx_b = np.sum(dxb * dxb, axis=1)
-    sxy_b = np.sum(dxb * dyb, axis=1)
-    valid = sxx_b > 1e-15
-    if not np.any(valid):
+    chunk_rows = max(1, min(n_bootstrap, 2_000_000 // max(1, n)))
+    eps_chunks: list[np.ndarray] = []
+    done = 0
+    while done < n_bootstrap:
+        cur = min(chunk_rows, n_bootstrap - done)
+        idx = rng.integers(0, n, size=(cur, n))
+        xb = log_p[idx]
+        yb = log_q[idx]
+        xb_mean = np.mean(xb, axis=1, keepdims=True)
+        yb_mean = np.mean(yb, axis=1, keepdims=True)
+        dxb = xb - xb_mean
+        dyb = yb - yb_mean
+        sxx_b = np.sum(dxb * dxb, axis=1)
+        sxy_b = np.sum(dxb * dyb, axis=1)
+        valid = sxx_b > 1e-15
+        if np.any(valid):
+            eps_chunks.append(sxy_b[valid] / sxx_b[valid])
+        done += cur
+
+    if not eps_chunks:
         ci_low, ci_high = epsilon, epsilon
     else:
-        eps_boot = sxy_b[valid] / sxx_b[valid]
+        eps_boot = np.concatenate(eps_chunks)
         alpha = 1.0 - ci_level
         ci_low = float(np.percentile(eps_boot, 100.0 * (alpha / 2.0)))
         ci_high = float(np.percentile(eps_boot, 100.0 * (1.0 - alpha / 2.0)))

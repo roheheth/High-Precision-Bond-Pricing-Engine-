@@ -3,15 +3,18 @@
 from __future__ import annotations
 
 import csv
+from functools import lru_cache
 import json
 import platform
+import threading
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
 from typing import Any
 
 import numpy as np
-from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi import FastAPI, File, Form, Query, Request, UploadFile
+from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -59,12 +62,47 @@ _MAX_UPLOAD_BYTES = 25 * 1024 * 1024  # 25 MB upload limit
 _PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 _STATIC_DIR = _PACKAGE_ROOT / "ui" / "static"
 _DATA_DIR = Path("data")
+_HEAVY_ENDPOINT_SEM = threading.Semaphore(2)
+_400_TRANSPORT_CODES = frozenset(
+    {ErrorCode.INVALID_INPUT, ErrorCode.BATCH_SIZE_LIMIT_EXCEEDED}
+)
+_CSP_POLICY = (
+    "default-src 'self'; script-src 'self'; style-src 'self'; "
+    "img-src 'self' data:; object-src 'none'; base-uri 'self'; frame-ancestors 'none'"
+)
 
 app = FastAPI(
     title="BondEngine",
     version=__version__,
     description="Deterministic high-throughput bond pricing, risk, and elasticity engine.",
 )
+
+
+@app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next: Any) -> Any:
+    response = await call_next(request)
+    response.headers.setdefault("Content-Security-Policy", _CSP_POLICY)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    return response
+
+
+def _busy_response() -> JSONResponse:
+    return JSONResponse(
+        status_code=503,
+        content={
+            "error": {
+                "code": "SERVICE_BUSY",
+                "message": "Server is currently saturated with concurrent compute requests.",
+                "fix_hint": "Retry after 1 second.",
+            }
+        },
+        headers={"Retry-After": "1"},
+    )
+
+
+@lru_cache(maxsize=16)
+def _cached_invariant_suite(seed: int) -> dict[str, Any]:
+    return run_invariant_suite(seed=seed)
 
 if _STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(_STATIC_DIR)), name="static")
@@ -122,16 +160,19 @@ def _serialize_audit_trail(result: PriceResult) -> list[dict[str, Any]]:
 
 @app.exception_handler(BondEngineError)
 async def _bondengine_error_handler(_: Request, exc: BondEngineError) -> JSONResponse:
-    return JSONResponse(status_code=400, content={"error": exc.to_dict()})
+    status_code = 400 if exc.code in _400_TRANSPORT_CODES else 422
+    return JSONResponse(status_code=status_code, content={"error": exc.to_dict()})
 
 
 @app.exception_handler(RequestValidationError)
 async def _validation_error_handler(_: Request, exc: RequestValidationError) -> JSONResponse:
+    stripped = [{k: v for k, v in err_item.items() if k != "input"} for err_item in exc.errors()]
+    safe_errors = json.loads(json.dumps(stripped, default=str))
     err = BondEngineError(
         ErrorCode.INVALID_INPUT,
-        f"Request validation error: {exc.errors()[0].get('msg', 'invalid payload')}",
+        f"Request validation error: {safe_errors[0].get('msg', 'invalid payload') if safe_errors else 'invalid payload'}",
         fix_hint="Check request JSON schema, field names, and bounds.",
-        details={"validation_errors": exc.errors()},
+        details={"validation_errors": safe_errors},
     )
     return JSONResponse(status_code=422, content={"error": err.to_dict()})
 
@@ -155,7 +196,7 @@ async def health() -> dict[str, Any]:
 
 
 @app.post("/price")
-async def post_price(req: PriceRequestSchema) -> dict[str, Any]:
+def post_price(req: PriceRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
     settle = _strict_date(req.settlement_date, "settlement_date")
     rounding = _parse_rounding(req.rounding)
@@ -292,7 +333,7 @@ async def post_price(req: PriceRequestSchema) -> dict[str, Any]:
 
 
 @app.post("/yield")
-async def post_yield(req: YieldRequestSchema) -> dict[str, Any]:
+def post_yield(req: YieldRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
     settle = _strict_date(req.settlement_date, "settlement_date")
     comp = parse_compounding(req.compounding)
@@ -369,7 +410,7 @@ async def post_yield(req: YieldRequestSchema) -> dict[str, Any]:
 
 
 @app.post("/schedule")
-async def post_schedule(req: ScheduleRequestSchema) -> dict[str, Any]:
+def post_schedule(req: ScheduleRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
     sched = generate_schedule(ts)
     return {
@@ -398,7 +439,7 @@ async def post_schedule(req: ScheduleRequestSchema) -> dict[str, Any]:
 
 
 @app.post("/risk")
-async def post_risk(req: RiskRequestSchema) -> dict[str, Any]:
+def post_risk(req: RiskRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
     settle = _strict_date(req.settlement_date, "settlement_date")
     comp = parse_compounding(req.compounding)
@@ -467,7 +508,7 @@ async def post_risk(req: RiskRequestSchema) -> dict[str, Any]:
 
 
 @app.post("/elasticity/price-yield")
-async def post_elasticity_price_yield(req: PriceYieldElasticityRequestSchema) -> dict[str, Any]:
+def post_elasticity_price_yield(req: PriceYieldElasticityRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
     settle = _strict_date(req.settlement_date, "settlement_date")
     res = compute_price_yield_elasticity(
@@ -491,14 +532,19 @@ async def post_elasticity_price_yield(req: PriceYieldElasticityRequestSchema) ->
 
 
 @app.post("/elasticity/demand")
-async def post_elasticity_demand(req: DemandElasticityRequestSchema) -> dict[str, Any]:
-    fit = fit_demand_elasticity(
-        req.prices,
-        req.quantities,
-        seed=req.seed,
-        n_bootstrap=req.n_bootstrap,
-        ci_level=req.ci_level,
-    )
+def post_elasticity_demand(req: DemandElasticityRequestSchema) -> Any:
+    if not _HEAVY_ENDPOINT_SEM.acquire(blocking=False):
+        return _busy_response()
+    try:
+        fit = fit_demand_elasticity(
+            req.prices,
+            req.quantities,
+            seed=req.seed,
+            n_bootstrap=req.n_bootstrap,
+            ci_level=req.ci_level,
+        )
+    finally:
+        _HEAVY_ENDPOINT_SEM.release()
     return {
         "n_observations": fit.n_observations,
         "intercept_a": fit.intercept_a,
@@ -518,7 +564,7 @@ async def post_elasticity_demand(req: DemandElasticityRequestSchema) -> dict[str
 
 
 @app.post("/zspread")
-async def post_zspread(req: ZSpreadRequestSchema) -> dict[str, Any]:
+def post_zspread(req: ZSpreadRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
     settle = _strict_date(req.settlement_date, "settlement_date")
     curve = _to_curve(req.curve)
@@ -549,12 +595,14 @@ async def post_batch(
     curve_json: str | None = Form(default=None),
     allow_curve_date_mismatch: bool = Form(default=False),
     time_basis: str = Form(default="period_count"),
-) -> dict[str, Any]:
+) -> Any:
     content_type = request.headers.get("content-type", "")
     curve: ZeroCurve | None = None
-    batch_requests: list[BatchBondRequest] = []
     allow_mismatch = allow_curve_date_mismatch
     resolved_time_basis = time_basis
+    upload_text: str | None = None
+    upload_filename = ""
+    json_items: list[Any] | None = None
 
     if file is not None:
         raw_bytes = await file.read(_MAX_UPLOAD_BYTES + 1)
@@ -564,39 +612,16 @@ async def post_batch(
                 f"Uploaded batch file exceeds {_MAX_UPLOAD_BYTES} bytes.",
             )
         try:
-            text = raw_bytes.decode("utf-8", errors="strict")
+            upload_text = raw_bytes.decode("utf-8", errors="strict")
         except UnicodeDecodeError as exc:
             raise BondEngineError(
                 ErrorCode.INVALID_INPUT,
                 f"Uploaded batch file is not valid UTF-8 text: {exc}",
                 fix_hint="Encode batch CSV/NDJSON files as UTF-8.",
             ) from exc
-        filename = (file.filename or "").lower()
+        upload_filename = (file.filename or "").lower()
         if curve_json and curve_json.strip():
             curve = ZeroCurve.from_json(curve_json)
-
-        if filename.endswith(".ndjson") or filename.endswith(".jsonl"):
-            for idx, line in enumerate(text.splitlines()):
-                s = line.strip()
-                if not s:
-                    continue
-                try:
-                    batch_requests.append(_row_dict_to_request(idx, json.loads(s)))
-                except Exception as exc:
-                    batch_requests.append(
-                        BatchBondRequest(row_index=idx, term_sheet={"identifier": f"ROW-{idx}", "_err": str(exc)}, settlement_date="")
-                    )
-        else:
-            reader = csv.DictReader(text.splitlines())
-            if reader.fieldnames is None:
-                raise BondEngineError(ErrorCode.INVALID_INPUT, "Uploaded CSV file has no header row.")
-            for idx, row in enumerate(reader):
-                try:
-                    batch_requests.append(_row_dict_to_request(idx, row))
-                except BondEngineError as exc:
-                    batch_requests.append(
-                        BatchBondRequest(row_index=idx, term_sheet={"identifier": str(row.get("identifier", f"ROW-{idx}")), "_err": exc.message}, settlement_date="")
-                    )
     elif "application/json" in content_type:
         body = await request.body()
         if len(body) > _MAX_UPLOAD_BYTES:
@@ -614,32 +639,67 @@ async def post_batch(
             curve = _to_curve(payload.curve)
         allow_mismatch = payload.allow_curve_date_mismatch
         resolved_time_basis = payload.time_basis
-        for idx, item in enumerate(payload.items):
-            batch_requests.append(
-                BatchBondRequest(
-                    row_index=idx,
-                    term_sheet=item.term_sheet,
-                    settlement_date=item.settlement_date,
-                    yield_value=item.yield_value,
-                    target_price=item.target_price,
-                    is_clean_price=item.is_clean_price,
-                    compounding=item.compounding,
-                    discount_on_payment_date=item.discount_on_payment_date,
-                    yield_time_basis=item.yield_time_basis,
-                )
-            )
+        json_items = payload.items
     else:
         raise BondEngineError(
             ErrorCode.INVALID_INPUT,
             "Send either application/json or multipart/form-data with a CSV/NDJSON file.",
         )
 
-    res = run_batch(
-        batch_requests,
-        curve=curve,
-        allow_curve_date_mismatch=allow_mismatch,
-        time_basis=resolved_time_basis,
-    )
+    def _run_batch_sync() -> Any:
+        batch_requests: list[BatchBondRequest] = []
+        if upload_text is not None:
+            if upload_filename.endswith(".ndjson") or upload_filename.endswith(".jsonl"):
+                for idx, line in enumerate(upload_text.splitlines()):
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        batch_requests.append(_row_dict_to_request(idx, json.loads(s)))
+                    except Exception as exc:
+                        batch_requests.append(
+                            BatchBondRequest(row_index=idx, term_sheet={"identifier": f"ROW-{idx}", "_err": str(exc)}, settlement_date="")
+                        )
+            else:
+                reader = csv.DictReader(upload_text.splitlines())
+                if reader.fieldnames is None:
+                    raise BondEngineError(ErrorCode.INVALID_INPUT, "Uploaded CSV file has no header row.")
+                for idx, row in enumerate(reader):
+                    try:
+                        batch_requests.append(_row_dict_to_request(idx, row))
+                    except BondEngineError as exc:
+                        batch_requests.append(
+                            BatchBondRequest(row_index=idx, term_sheet={"identifier": str(row.get("identifier", f"ROW-{idx}")), "_err": exc.message}, settlement_date="")
+                        )
+        elif json_items is not None:
+            for idx, item in enumerate(json_items):
+                batch_requests.append(
+                    BatchBondRequest(
+                        row_index=idx,
+                        term_sheet=item.term_sheet,
+                        settlement_date=item.settlement_date,
+                        yield_value=item.yield_value,
+                        target_price=item.target_price,
+                        is_clean_price=item.is_clean_price,
+                        compounding=item.compounding,
+                        discount_on_payment_date=item.discount_on_payment_date,
+                        yield_time_basis=item.yield_time_basis,
+                    )
+                )
+        return run_batch(
+            batch_requests,
+            curve=curve,
+            allow_curve_date_mismatch=allow_mismatch,
+            time_basis=resolved_time_basis,
+        )
+
+    if not _HEAVY_ENDPOINT_SEM.acquire(blocking=False):
+        return _busy_response()
+    try:
+        res = await run_in_threadpool(_run_batch_sync)
+    finally:
+        _HEAVY_ENDPOINT_SEM.release()
+
     return {
         "total_rows": res.total_rows,
         "succeeded": res.succeeded,
@@ -653,12 +713,17 @@ async def post_batch(
 
 
 @app.get("/verify")
-async def get_verify(seed: int = 101) -> dict[str, Any]:
-    return run_invariant_suite(seed=seed)
+def get_verify(seed: int = Query(default=101, ge=0, le=2**32 - 1)) -> Any:
+    if not _HEAVY_ENDPOINT_SEM.acquire(blocking=False):
+        return _busy_response()
+    try:
+        return dict(_cached_invariant_suite(seed))
+    finally:
+        _HEAVY_ENDPOINT_SEM.release()
 
 
 @app.get("/samples/curve")
-async def get_sample_curve(interpolation: str = "linear_zero") -> dict[str, Any]:
+def get_sample_curve(interpolation: str = "linear_zero") -> dict[str, Any]:
     curve_path = _DATA_DIR / "curve_2026-12-03.csv"
     if curve_path.exists():
         curve = ZeroCurve.from_csv(curve_path, name="INR-0312", interpolation=interpolation)
@@ -681,7 +746,7 @@ async def get_sample_curve(interpolation: str = "linear_zero") -> dict[str, Any]
 
 
 @app.get("/samples/demand")
-async def get_sample_demand(seed: int = 42) -> dict[str, Any]:
+def get_sample_demand(seed: int = Query(default=42, ge=0, le=2**32 - 1)) -> dict[str, Any]:
     demand_path = _DATA_DIR / "demand_history.csv"
     prices: list[float] = []
     quantities: list[float] = []
@@ -717,7 +782,7 @@ async def get_sample_demand(seed: int = 42) -> dict[str, Any]:
 
 
 @app.get("/samples/bonds")
-async def get_sample_bonds(limit: int = 25) -> dict[str, Any]:
+def get_sample_bonds(limit: int = Query(default=25, ge=1, le=1000)) -> dict[str, Any]:
     """Return curated preset bonds plus top rows from data/sample_bonds.csv."""
     presets: list[dict[str, Any]] = [
         {
