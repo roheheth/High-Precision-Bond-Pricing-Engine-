@@ -97,7 +97,6 @@ class PriceYieldElasticityRequestSchema(BaseModel):
     compounding: str = "periodic"
     discount_on_payment_date: bool = False
     yield_time_basis: Literal["period_count", "day_count"] = "period_count"
-    yield_time_basis: Literal["period_count", "day_count"] = "period_count"
 
 
 class DemandElasticityRequestSchema(BaseModel):
@@ -107,6 +106,8 @@ class DemandElasticityRequestSchema(BaseModel):
     seed: int = Field(default=42, ge=0, le=2**32 - 1)
     n_bootstrap: int = Field(default=1000, ge=10, le=5000)
     ci_level: float = Field(default=0.95, gt=0.0, lt=1.0)
+    reference_price: float | None = Field(default=None, gt=0.0)
+    bond: PriceYieldElasticityRequestSchema | None = None
 
     @model_validator(mode="after")
     def _check_bootstrap_matrix_cap(self) -> DemandElasticityRequestSchema:

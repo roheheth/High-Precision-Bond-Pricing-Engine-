@@ -128,6 +128,100 @@ def _make_probe_bonds(n: int = 30, seed: int = 101) -> list[tuple[BondTermSheet,
                 date(2026, 12, 3),
                 0.069,
             ),
+            (
+                BondTermSheet(
+                    identifier="VRF-AMORT-PREM",
+                    face_value=100.0,
+                    coupon_rate=0.08,
+                    frequency=Frequency.ANNUAL,
+                    day_count=DayCountConvention.THIRTY_360_US,
+                    issue_date=date(2026, 1, 15),
+                    maturity_date=date(2028, 1, 15),
+                    redemption_percent=105.0,
+                    amortization_schedule=(
+                        AmortizationStep(payment_date=date(2027, 1, 15), principal_amount=52.5),
+                        AmortizationStep(payment_date=date(2028, 1, 15), principal_amount=52.5),
+                    ),
+                ),
+                date(2026, 6, 15),
+                0.085,
+            ),
+            (
+                BondTermSheet(
+                    identifier="VRF-AMORT-DISC",
+                    face_value=100.0,
+                    coupon_rate=0.075,
+                    frequency=Frequency.ANNUAL,
+                    day_count=DayCountConvention.THIRTY_E_360,
+                    issue_date=date(2026, 1, 15),
+                    maturity_date=date(2028, 1, 15),
+                    redemption_percent=95.0,
+                    amortization_schedule=(
+                        AmortizationStep(payment_date=date(2027, 1, 15), principal_amount=47.5),
+                        AmortizationStep(payment_date=date(2028, 1, 15), principal_amount=47.5),
+                    ),
+                ),
+                date(2026, 6, 15),
+                0.082,
+            ),
+            (
+                BondTermSheet(
+                    identifier="VRF-BDC-MODFOL",
+                    face_value=100.0,
+                    coupon_rate=0.07,
+                    frequency=Frequency.SEMI_ANNUAL,
+                    day_count=DayCountConvention.ACT_365F,
+                    issue_date=date(2025, 1, 15),
+                    maturity_date=date(2029, 1, 15),
+                    business_day_convention=BusinessDayConvention.MODIFIED_FOLLOWING,
+                    holiday_calendar=HolidayCalendar.from_dates([date(2027, 1, 15), date(2028, 7, 15)]),
+                ),
+                date(2026, 12, 3),
+                0.075,
+            ),
+            (
+                BondTermSheet(
+                    identifier="VRF-BDC-PREC",
+                    face_value=100.0,
+                    coupon_rate=0.07,
+                    frequency=Frequency.SEMI_ANNUAL,
+                    day_count=DayCountConvention.ACT_360,
+                    issue_date=date(2025, 1, 15),
+                    maturity_date=date(2029, 1, 15),
+                    business_day_convention=BusinessDayConvention.PRECEDING,
+                    holiday_calendar=HolidayCalendar.from_dates([date(2027, 1, 15), date(2028, 7, 15)]),
+                ),
+                date(2026, 12, 3),
+                0.076,
+            ),
+            (
+                BondTermSheet(
+                    identifier="VRF-STUB-LONG-FIRST",
+                    face_value=100.0,
+                    coupon_rate=0.08,
+                    frequency=Frequency.SEMI_ANNUAL,
+                    day_count=DayCountConvention.ACT_ACT_ICMA,
+                    issue_date=date(2025, 11, 1),
+                    first_coupon_date=date(2026, 7, 15),
+                    maturity_date=date(2029, 7, 15),
+                ),
+                date(2026, 4, 15),
+                0.079,
+            ),
+            (
+                BondTermSheet(
+                    identifier="VRF-STUB-SHORT-LAST",
+                    face_value=100.0,
+                    coupon_rate=0.0725,
+                    frequency=Frequency.SEMI_ANNUAL,
+                    day_count=DayCountConvention.ACT_ACT_ICMA,
+                    issue_date=date(2025, 1, 15),
+                    last_regular_date=date(2029, 1, 15),
+                    maturity_date=date(2029, 4, 15),
+                ),
+                date(2026, 12, 3),
+                0.074,
+            ),
         ]
     )
     return out
@@ -175,14 +269,19 @@ def run_invariant_suite(seed: int = 101) -> dict[str, object]:
                 return False, len(probes), f"Monotonicity violated for {ts.identifier}"
         return True, len(probes), "All P(y) > P(y + 100bp)"
 
-    # 3. Par: yield == coupon on coupon date -> clean = 100
+    # 3. Par: yield == coupon on coupon date across all 6 day counts
+    # Level-period conventions (30/360 US, 30E/360, ACT/ACT ICMA) give clean == 100.0;
+    # actual-day conventions (ACT/365F, ACT/360, ACT/ACT ISDA) accrue 0 on coupon dates
+    # and match the independent 50-digit Decimal oracle (with ACT/360 strictly > 100).
     def inv3() -> tuple[bool, int, str]:
         count = 0
-        max_err = 0.0
-        for dc in (DayCountConvention.THIRTY_360_US, DayCountConvention.THIRTY_E_360, DayCountConvention.ACT_ACT_ICMA):
+        max_par_err = 0.0
+        max_ora_err = 0.0
+        max_accrued = 0.0
+        for dc in DayCountConvention:
             for freq in Frequency:
                 ts = BondTermSheet(
-                    identifier="PAR",
+                    identifier=f"PAR-{dc.name}-{freq.name}",
                     face_value=100.0,
                     coupon_rate=0.08,
                     frequency=freq,
@@ -191,9 +290,29 @@ def run_invariant_suite(seed: int = 101) -> dict[str, object]:
                     maturity_date=date(2030, 1, 15),
                 )
                 p = price_from_yield(ts, date(2026, 1, 15), 0.08, compounding=Compounding.PERIODIC)
-                max_err = max(max_err, abs(p.clean_price - 100.0))
+                p_ora = decimal_price_from_yield(ts, date(2026, 1, 15), 0.08, compounding=Compounding.PERIODIC)
+                max_ora_err = max(max_ora_err, abs(p.clean_price - float(p_ora.clean_price)))
+                max_accrued = max(max_accrued, abs(p.accrued_interest))
+                if dc in (DayCountConvention.THIRTY_360_US, DayCountConvention.THIRTY_E_360, DayCountConvention.ACT_ACT_ICMA):
+                    max_par_err = max(max_par_err, abs(p.clean_price - 100.0))
+                elif dc == DayCountConvention.ACT_360 and p.clean_price <= 100.0:
+                    return False, count, f"ACT/360 coupon-date price expected > 100, got {p.clean_price}"
                 count += 1
-        return max_err < 1e-12, count, f"max |clean - 100| = {max_err:.2e}"
+        # Non-leap annual ACT/365F (exact 365/365 period) also equals 100.0 on coupon date
+        ts_365 = BondTermSheet(
+            identifier="PAR-ACT365F-NONLEAP",
+            face_value=100.0,
+            coupon_rate=0.08,
+            frequency=Frequency.ANNUAL,
+            day_count=DayCountConvention.ACT_365F,
+            issue_date=date(2025, 1, 15),
+            maturity_date=date(2027, 1, 15),
+        )
+        p_365 = price_from_yield(ts_365, date(2025, 1, 15), 0.08, compounding=Compounding.PERIODIC)
+        max_par_err = max(max_par_err, abs(p_365.clean_price - 100.0))
+        count += 1
+        ok = max_par_err < 1e-12 and max_ora_err < 1e-9 and max_accrued < 1e-12
+        return ok, count, f"max |level clean - 100| = {max_par_err:.2e}, max |oracle| = {max_ora_err:.2e}"
 
     # 4. Dirty = clean + accrued; accrued in [0, coupon) and 0 on coupon date
     def inv4() -> tuple[bool, int, str]:
@@ -244,26 +363,65 @@ def run_invariant_suite(seed: int = 101) -> dict[str, object]:
                 return False, 15, f"Bump mismatch on {ts.identifier}"
         return True, 15, "All analytic vs central-diff bump checks within tolerance"
 
-    # 8. Sum of principal cash flows = face
+    # 8. Sum of principal retired == face AND sum of principal cash == face * redemption_percent / 100
     def inv8() -> tuple[bool, int, str]:
-        max_err = 0.0
+        max_retired_err = 0.0
+        max_cash_err = 0.0
         for ts, _, _ in probes:
             sched = generate_schedule(ts)
-            max_err = max(max_err, abs(sum(p.principal_payment for p in sched.periods) - ts.face_value))
-        return max_err < 1e-9, len(probes), f"max |sum(principal) - face| = {max_err:.2e}"
+            expected_cash = ts.face_value * (ts.redemption_percent / 100.0)
+            max_retired_err = max(max_retired_err, abs(sum(p.principal_retired for p in sched.periods) - ts.face_value))
+            max_cash_err = max(max_cash_err, abs(sum(p.principal_payment for p in sched.periods) - expected_cash))
+        ok = max_retired_err < 1e-9 and max_cash_err < 1e-9
+        return ok, len(probes), f"max |sum(retired) - face|={max_retired_err:.2e}, |sum(cash) - red|={max_cash_err:.2e}"
 
-    # 9. Scalar vs vector (1e-12) AND float vs Decimal oracle (1e-9)
+    # 9. Scalar vs vector (1e-12) AND independent Decimal oracle (1e-9), incl. payment-date BDC shifts
+    oracle_checks_done = 0
+
     def inv9() -> tuple[bool, int, str]:
+        nonlocal oracle_checks_done
         reqs = [BatchBondRequest(row_index=i, term_sheet=ts, settlement_date=s, yield_value=y) for i, (ts, s, y) in enumerate(probes)]
         batch = run_batch(reqs)
         max_sv = 0.0
         max_dec = 0.0
+        checked = 0
         for (ts, s, y), row in zip(probes, batch.results):
             p_s = price_from_yield(ts, s, y)
             p_d = decimal_price_from_yield(ts, s, y)
             max_sv = max(max_sv, abs((row.dirty_price or 0.0) - p_s.dirty_price))
             max_dec = max(max_dec, abs(p_s.dirty_price - float(p_d.dirty_price)))
-        return (max_sv < 1e-12 and max_dec < 1e-9), len(probes), f"max |vec-scalar|={max_sv:.2e}, |float-dec|={max_dec:.2e}"
+            checked += 1
+        # Also verify discount_on_payment_date=True across all 4 BDCs + holidays
+        bdc_cal = HolidayCalendar.from_dates([date(2027, 1, 15), date(2028, 7, 15)])
+        bdc_reqs = [
+            BatchBondRequest(
+                row_index=i,
+                term_sheet=BondTermSheet(
+                    identifier=f"VRF-BDC-PAYDATE-{i}",
+                    face_value=100.0,
+                    coupon_rate=0.075,
+                    frequency=Frequency.SEMI_ANNUAL,
+                    day_count=DayCountConvention.ACT_365F,
+                    issue_date=date(2025, 1, 15),
+                    maturity_date=date(2029, 1, 15),
+                    business_day_convention=bdc,
+                    holiday_calendar=bdc_cal,
+                ),
+                settlement_date=date(2026, 12, 3),
+                yield_value=0.08,
+                discount_on_payment_date=True,
+            )
+            for i, bdc in enumerate(BusinessDayConvention)
+        ]
+        bdc_batch = run_batch(bdc_reqs)
+        for req, row in zip(bdc_reqs, bdc_batch.results):
+            p_s = price_from_yield(req.term_sheet, date(2026, 12, 3), 0.08, discount_on_payment_date=True)
+            p_d = decimal_price_from_yield(req.term_sheet, date(2026, 12, 3), 0.08, discount_on_payment_date=True)
+            max_sv = max(max_sv, abs((row.dirty_price or 0.0) - p_s.dirty_price))
+            max_dec = max(max_dec, abs(p_s.dirty_price - float(p_d.dirty_price)))
+            checked += 1
+        oracle_checks_done = checked
+        return (max_sv < 1e-12 and max_dec < 1e-9), checked, f"max |vec-scalar|={max_sv:.2e}, |float-dec|={max_dec:.2e}"
 
     # 10. Determinism across runs
     def inv10() -> tuple[bool, int, str]:
@@ -338,7 +496,7 @@ def run_invariant_suite(seed: int = 101) -> dict[str, object]:
 
     _run_check(1, "Round-trip yield(price(y)) == y (< 1e-10)", inv1)
     _run_check(2, "Price strictly decreases as yield rises", inv2)
-    _run_check(3, "Par bond on coupon date (30/360 US, 30E/360, ACT/ACT ICMA -> clean = 100)", inv3)
+    _run_check(3, "Par bond on coupon date across all 6 day counts (30/360 US, 30E/360, ACT/ACT ICMA -> clean = 100; actual-day -> oracle)", inv3)
     _run_check(4, "Dirty = clean + accrued & 0 on coupon date", inv4)
     _run_check(5, "Zero-coupon price = face * discount factor", inv5)
     _run_check(6, "Zero yield = sum of undiscounted cash flows", inv6)
@@ -360,6 +518,14 @@ def run_invariant_suite(seed: int = 101) -> dict[str, object]:
         "passed_count": passed_count,
         "total_cases_tested": total_cases,
         "total_runtime_ms": round(total_ms, 3),
+        "archetype_coverage": {
+            "par_day_counts_tested": len(DayCountConvention),
+            "business_day_conventions_tested": len(BusinessDayConvention),
+            "premium_amortization_probes": sum(1 for ts, _, _ in probes if ts.redemption_percent != 100.0 and ts.amortization_schedule),
+            "stub_probes": sum(1 for ts, _, _ in probes if ts.first_coupon_date is not None or ts.last_regular_date is not None),
+            "step_up_probes": sum(1 for ts, _, _ in probes if ts.step_up_schedule),
+            "independent_oracle_checks": oracle_checks_done,
+        },
         "invariants": [
             {
                 "id": c.id,

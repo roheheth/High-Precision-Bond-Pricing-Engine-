@@ -82,7 +82,8 @@ def parse_frequency(value: int | str | Frequency) -> Frequency:
     )
 
 
-def _strict_date(value: Any, field_name: str) -> date:
+def strict_date(value: Any, field_name: str) -> date:
+    """Strictly parse a calendar date or YYYY-MM-DD ISO string (rejecting datetime)."""
     if isinstance(value, datetime):
         raise BondEngineError(
             ErrorCode.INVALID_TERM_SHEET,
@@ -111,6 +112,9 @@ def _strict_date(value: Any, field_name: str) -> date:
         ErrorCode.INVALID_TERM_SHEET,
         f"{field_name} must be a date or YYYY-MM-DD string, got {type(value).__name__}.",
     )
+
+
+_strict_date = strict_date
 
 
 def _strict_finite_float(value: Any, field_name: str) -> float:

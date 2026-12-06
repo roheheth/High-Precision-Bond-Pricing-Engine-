@@ -2,36 +2,22 @@
 
 from __future__ import annotations
 
-from bisect import bisect_left, bisect_right
+from dataclasses import dataclass
+from datetime import date
 import hashlib
 import math
 import struct
 import time
-from dataclasses import dataclass
-from datetime import date
 from typing import Any, Sequence
 
 import numpy as np
 
-from bondengine.domain.daycount import (
-    DayCountConvention,
-    ICMAReferenceSubperiod,
-    icma_year_fraction_subperiods,
-    year_fraction,
-)
 from bondengine.domain.errors import BondEngineError, ErrorCode
-from bondengine.domain.schedule import (
-    _add_months,
-    _coupon_rate_for_period,
-    _icma_subperiods_backward,
-    _icma_subperiods_forward,
-    _is_end_of_month,
-)
-from bondengine.domain.termsheet import BondTermSheet, parse_term_sheet
+from bondengine.domain.schedule import BondSchedule, generate_schedule
+from bondengine.domain.termsheet import BondTermSheet, parse_term_sheet, strict_date
 from bondengine.pricing.cashflows import (
     YieldTimeBasis,
-    payment_date_year_fraction,
-    validate_settlement_date,
+    build_cash_flows,
     validate_yield_time_basis,
 )
 from bondengine.pricing.curve import (
@@ -120,9 +106,7 @@ class BatchResult:
 
 
 def _parse_settlement_date(val: date | str) -> date:
-    from bondengine.domain.termsheet import _strict_date
-
-    return _strict_date(val, "settlement_date")
+    return strict_date(val, "settlement_date")
 
 
 def _hash_quantized_float(hasher: Any, value: float | None, scale: float) -> None:
@@ -322,6 +306,7 @@ def _vectorized_newton_yields(
     init_yields: np.ndarray,
     freqs: np.ndarray,
     comp_codes: np.ndarray,
+    faces: np.ndarray | None = None,
     tol: float = 1e-12,
     max_iter: int = 35,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -334,6 +319,8 @@ def _vectorized_newton_yields(
     domain_min = np.where(comp_codes == 0, -freqs, np.where(comp_codes == 1, -1.0, -50.0))
     c_cf = comp_codes[cf_bond_idx]
     f_cf = freqs[cf_bond_idx]
+    scales = np.abs(target_dirty) if faces is None else np.maximum(np.abs(target_dirty), np.abs(faces))
+    eff_tol = 1e-15 + 0.1 * tol * scales
 
     for it in range(1, max_iter + 1):
         dfs = _vectorized_yield_dfs(cf_t_periods, cf_t_years, cf_bond_idx, y, freqs, comp_codes)
@@ -341,7 +328,6 @@ def _vectorized_newton_yields(
         dirty = np.add.reduceat(pvs, row_starts)
         err = dirty - target_dirty
 
-        eff_tol = tol * np.maximum(1.0, target_dirty)
         newly_conv = (~converged) & np.isfinite(err) & (np.abs(err) <= eff_tol)
         converged |= newly_conv
         iters[newly_conv] = it
@@ -372,258 +358,40 @@ def _extract_bond_cf_arrays(
     curve_as_of_date: date | None = None,
     curve_time_basis: CurveTimeBasis = "period_count",
     yield_time_basis: YieldTimeBasis = "period_count",
+    schedule: BondSchedule | None = None,
 ) -> tuple[bool, float, list[float], list[float], list[float]]:
-    """Fast zero-dataclass cash-flow extraction matching generate_schedule + build_cash_flows.
+    """Extract flat cash-flow arrays via the public ``generate_schedule`` and ``build_cash_flows`` APIs.
 
     Returns ``(is_matured, accrued_interest, amounts, time_in_periods, time_in_years)``.
     """
-    validate_settlement_date(ts, settle)
-    maturity = ts.maturity_date
-    if settle == maturity:
+    needs_pay_dates = discount_on_payment_date or (
+        curve_as_of_date is not None and curve_time_basis == "act365f"
+    )
+    sched = (
+        schedule
+        if schedule is not None
+        else generate_schedule(ts, compute_payment_dates=needs_pay_dates)
+    )
+    cf_sched = build_cash_flows(
+        ts,
+        settle,
+        schedule=sched,
+        discount_on_payment_date=discount_on_payment_date,
+        yield_time_basis=yield_time_basis,
+    )
+    if cf_sched.is_matured or not cf_sched.items:
         return True, 0.0, [], [], []
 
-    issue = ts.issue_date
-    freq = ts.frequency.value
-    f_float = float(freq)
-    months_per_period = 12 // freq
-    dc = ts.day_count
-
-    # Zero-coupon bullet fast path
-    if (
-        ts.is_zero_coupon
-        and ts.amortization_schedule is None
-        and ts.first_coupon_date is None
-        and ts.last_regular_date is None
-    ):
-        eom_active = ts.end_of_month and _is_end_of_month(maturity)
-        if dc == DayCountConvention.ACT_ACT_ICMA:
-            subs = _icma_subperiods_backward(issue, maturity, months_per_period, eom_active)
-            dcf = icma_year_fraction_subperiods(subs, freq)
-            if settle <= issue:
-                yf_acc = 0.0
-            else:
-                clipped = [
-                    ICMAReferenceSubperiod(
-                        sub_start=s.sub_start,
-                        sub_end=min(s.sub_end, settle),
-                        ref_start=s.ref_start,
-                        ref_end=s.ref_end,
-                    )
-                    for s in subs
-                    if s.sub_start < settle
-                ]
-                yf_acc = icma_year_fraction_subperiods(clipped, freq)
-        else:
-            dcf = year_fraction(issue, maturity, dc)
-            yf_acc = year_fraction(issue, settle, dc) if settle > issue else 0.0
-
-        yf_rem = max(0.0, dcf - yf_acc)
-        pay_date = (
-            ts.holiday_calendar.adjust(maturity, ts.business_day_convention)
-            if (discount_on_payment_date or (curve_as_of_date is not None and curve_time_basis == "act365f"))
-            else maturity
-        )
-        if discount_on_payment_date:
-            t_yr = payment_date_year_fraction(settle, pay_date, dc)
-            t_per = t_yr * f_float
-        elif yield_time_basis == "day_count" and dc != DayCountConvention.ACT_ACT_ICMA:
-            t_yr = year_fraction(settle, maturity, dc)
-            t_per = t_yr * f_float
-        else:
-            t_per = f_float * yf_rem
-            t_yr = t_per / f_float
-        if curve_as_of_date is not None and curve_time_basis == "act365f":
-            t_yr = max(0.0, (pay_date - curve_as_of_date).days / 365.0)
-        principal = ts.face_value * (ts.redemption_percent / 100.0)
-        return False, 0.0, [principal], [t_per], [t_yr]
-
-    anchor = ts.last_regular_date or maturity
-    eom_active = ts.end_of_month and _is_end_of_month(anchor)
-    stop_boundary = ts.first_coupon_date or issue
-
-    interior_desc: list[date] = []
-    k = 1
-    while True:
-        candidate = _add_months(anchor, -k * months_per_period, eom_active)
-        if candidate <= stop_boundary:
-            break
-        interior_desc.append(candidate)
-        k += 1
-
-    boundaries: list[date] = [issue]
-    if ts.first_coupon_date is not None and ts.first_coupon_date > issue:
-        boundaries.append(ts.first_coupon_date)
-    boundaries.extend(reversed(interior_desc))
-    if anchor > boundaries[-1]:
-        boundaries.append(anchor)
-    if maturity > boundaries[-1]:
-        boundaries.append(maturity)
-
-    grid_dates = list(boundaries)
-    has_off_grid_amort = False
-    amort_map: dict[date, float] = {}
-    if ts.amortization_schedule is not None:
-        coupon_grid_set = set(grid_dates)
-        for step in ts.amortization_schedule:
-            amort_map[step.payment_date] = step.principal_amount
-            if step.payment_date not in coupon_grid_set:
-                boundaries.append(step.payment_date)
-                has_off_grid_amort = True
-        if has_off_grid_amort:
-            boundaries = sorted(set(boundaries))
-
-    remaining_notional = ts.face_value
-    redemption_factor = ts.redemption_percent / 100.0
-    bullet_principal = ts.face_value * redemption_factor
-    first_cpn = ts.first_coupon_date
-    last_reg = ts.last_regular_date
-    has_step_up = ts.step_up_schedule is not None
-
-    accrued_interest = 0.0
-    cum_periods = 0.0
-    amounts: list[float] = []
-    t_periods_list: list[float] = []
-    t_years_list: list[float] = []
-    is_first_future = True
-
-    for idx in range(len(boundaries) - 1):
-        p_start = boundaries[idx]
-        p_end = boundaries[idx + 1]
-        principal_pay = amort_map.get(p_end, 0.0) if amort_map else (bullet_principal if p_end == maturity else 0.0)
-
-        if p_end <= settle:
-            remaining_notional = max(0.0, remaining_notional - principal_pay / redemption_factor)
-            continue
-
-        if not has_off_grid_amort:
-            g_start, g_end = p_start, p_end
-        else:
-            g_start = grid_dates[bisect_right(grid_dates, p_start) - 1]
-            g_end = grid_dates[bisect_left(grid_dates, p_end)]
-
-        is_stub = False
-        subperiods: tuple[ICMAReferenceSubperiod, ...] | None = None
-
-        if g_start == issue:
-            expected_prev = _add_months(g_end, -months_per_period, eom_active)
-            if g_start != expected_prev:
-                is_stub = True
-                if dc == DayCountConvention.ACT_ACT_ICMA:
-                    if (p_start, p_end) == (g_start, g_end):
-                        subperiods = _icma_subperiods_backward(p_start, p_end, months_per_period, eom_active)
-                    else:
-                        full_subs = _icma_subperiods_backward(g_start, g_end, months_per_period, eom_active)
-                        subperiods = tuple(
-                            ICMAReferenceSubperiod(
-                                sub_start=max(p_start, s.sub_start),
-                                sub_end=min(p_end, s.sub_end),
-                                ref_start=s.ref_start,
-                                ref_end=s.ref_end,
-                            )
-                            for s in full_subs
-                            if min(p_end, s.sub_end) > max(p_start, s.sub_start)
-                        )
-        elif g_end == maturity and last_reg is not None:
-            expected_next = _add_months(g_start, months_per_period, eom_active)
-            if g_end != expected_next:
-                is_stub = True
-                if dc == DayCountConvention.ACT_ACT_ICMA:
-                    full_subs = _icma_subperiods_forward(g_start, g_end, months_per_period, eom_active)
-                    subperiods = tuple(
-                        ICMAReferenceSubperiod(
-                            sub_start=max(p_start, s.sub_start),
-                            sub_end=min(p_end, s.sub_end),
-                            ref_start=s.ref_start,
-                            ref_end=s.ref_end,
-                        )
-                        for s in full_subs
-                        if min(p_end, s.sub_end) > max(p_start, s.sub_start)
-                    )
-        elif first_cpn is not None and g_start == first_cpn:
-            expected_prev = _add_months(g_end, -months_per_period, eom_active)
-            if g_start != expected_prev:
-                is_stub = True
-                if dc == DayCountConvention.ACT_ACT_ICMA:
-                    full_subs = _icma_subperiods_backward(g_start, g_end, months_per_period, eom_active)
-                    subperiods = tuple(
-                        ICMAReferenceSubperiod(
-                            sub_start=max(p_start, s.sub_start),
-                            sub_end=min(p_end, s.sub_end),
-                            ref_start=s.ref_start,
-                            ref_end=s.ref_end,
-                        )
-                        for s in full_subs
-                        if min(p_end, s.sub_end) > max(p_start, s.sub_start)
-                    )
-
-        if dc == DayCountConvention.ACT_ACT_ICMA:
-            if subperiods is None:
-                subperiods = (
-                    ICMAReferenceSubperiod(
-                        sub_start=p_start,
-                        sub_end=p_end,
-                        ref_start=g_start,
-                        ref_end=g_end,
-                    ),
-                )
-            dcf = icma_year_fraction_subperiods(subperiods, freq)
-        else:
-            dcf = year_fraction(p_start, p_end, dc)
-
-        c_rate = _coupon_rate_for_period(ts, p_start) if has_step_up else ts.coupon_rate
-
-        if is_first_future:
-            is_first_future = False
-            if settle <= p_start:
-                yf_acc = 0.0
-            elif dc == DayCountConvention.ACT_ACT_ICMA:
-                assert subperiods is not None
-                clipped = [
-                    ICMAReferenceSubperiod(
-                        sub_start=s.sub_start,
-                        sub_end=min(s.sub_end, settle),
-                        ref_start=s.ref_start,
-                        ref_end=s.ref_end,
-                    )
-                    for s in subperiods
-                    if s.sub_start < settle
-                ]
-                yf_acc = icma_year_fraction_subperiods(clipped, freq)
-            else:
-                yf_acc = year_fraction(p_start, settle, dc)
-
-            accrued_interest = remaining_notional * c_rate * yf_acc
-            yf_rem = max(0.0, dcf - yf_acc)
-            if is_stub:
-                delta_p = f_float * yf_rem
-            else:
-                delta_p = yf_rem / dcf if dcf > 0.0 else 0.0
-        else:
-            delta_p = f_float * dcf if is_stub else 1.0
-
-        cum_periods += delta_p
-        amounts.append(remaining_notional * c_rate * dcf + principal_pay)
-        pay_date = (
-            ts.holiday_calendar.adjust(p_end, ts.business_day_convention)
-            if (discount_on_payment_date or (curve_as_of_date is not None and curve_time_basis == "act365f"))
-            else p_end
-        )
-        if discount_on_payment_date:
-            t_yr = payment_date_year_fraction(settle, pay_date, dc)
-            t_per = t_yr * f_float
-        elif yield_time_basis == "day_count" and dc != DayCountConvention.ACT_ACT_ICMA:
-            t_yr = year_fraction(settle, p_end, dc)
-            t_per = t_yr * f_float
-        else:
-            t_per = cum_periods
-            t_yr = cum_periods / f_float
-        if curve_as_of_date is not None and curve_time_basis == "act365f":
-            t_yr = max(0.0, (pay_date - curve_as_of_date).days / 365.0)
-        t_periods_list.append(t_per)
-        t_years_list.append(t_yr)
-        remaining_notional = max(0.0, remaining_notional - principal_pay / redemption_factor)
-
-    return not amounts, accrued_interest, amounts, t_periods_list, t_years_list
+    amounts = [item.total_amount for item in cf_sched.items]
+    t_periods = [item.time_in_periods for item in cf_sched.items]
+    if curve_as_of_date is not None and curve_time_basis == "act365f":
+        t_years = [
+            max(0.0, float((item.payment_date - curve_as_of_date).days) / 365.0)
+            for item in cf_sched.items
+        ]
+    else:
+        t_years = [item.time_in_years for item in cf_sched.items]
+    return False, cf_sched.accrued_interest, amounts, t_periods, t_years
 
 
 def run_batch(
@@ -1017,6 +785,7 @@ def _run_yield_solve_kernel(
         init_y,
         freqs,
         comp_codes,
+        faces=faces,
     )
 
     methods = ["newton"] * n

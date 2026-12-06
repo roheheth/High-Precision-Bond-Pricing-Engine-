@@ -36,11 +36,17 @@ def test_demand_fit_recovers_known_epsilon_independent_seed(
 
     p_min, p_max = float(np.min(prices)), float(np.max(prices))
     lo_band, hi_band = fit.suggested_price_band
-    assert p_min <= lo_band <= hi_band <= p_max
+    assert p_min <= lo_band < hi_band <= p_max
+    # Revenue-elasticity formula anchors around sample median when unanchored (engine reference_price omitted)
+    assert fit.anchor_source == "sample_median_illustrative"
+    assert fit.estimator == "log_log_ols"
+    assert fit.low_confidence is False
     if expected_regime == "elastic":
-        assert lo_band == pytest.approx(p_min, abs=1e-12)
+        assert lo_band < fit.anchor_price
+        assert hi_band == pytest.approx(fit.anchor_price, abs=1e-6)
     else:
-        assert hi_band == pytest.approx(p_max, abs=1e-12)
+        assert lo_band == pytest.approx(fit.anchor_price, abs=1e-6)
+        assert fit.anchor_price < hi_band
 
     # Determinism check
     fit2 = fit_demand_elasticity(prices.tolist(), quantities.tolist(), seed=77, n_bootstrap=500)

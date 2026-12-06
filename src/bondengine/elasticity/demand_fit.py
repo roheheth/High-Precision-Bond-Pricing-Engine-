@@ -10,6 +10,14 @@ import numpy as np
 
 from bondengine.domain.errors import BondEngineError, ErrorCode
 
+MIN_RECOMMENDED_N = 30
+ESTIMATOR_NAME = "log_log_ols"
+DEFAULT_LIMITATIONS: tuple[str, ...] = (
+    "Associational OLS fit on price and quantity only; no instrumental variables or cost/liquidity shifters.",
+    "Potential price-quantity endogeneity (simultaneity or omitted dealer/credit shocks) may bias epsilon.",
+    "Revenue band assumes constant elasticity locally around the anchor price; do not extrapolate out of support.",
+)
+
 
 @dataclass(frozen=True)
 class DemandElasticityResult:
@@ -28,6 +36,13 @@ class DemandElasticityResult:
     suggested_price_band: tuple[float, float]
     recommendation_rationale: str
     assumptions: tuple[str, ...]
+    estimator: str = ESTIMATOR_NAME
+    low_confidence: bool = False
+    warnings: tuple[str, ...] = ()
+    limitations: tuple[str, ...] = DEFAULT_LIMITATIONS
+    anchor_price: float = 0.0
+    anchor_source: str = "sample_median_illustrative"
+    revenue_band_formula: str = ""
 
 
 def fit_demand_elasticity(
@@ -36,18 +51,22 @@ def fit_demand_elasticity(
     seed: int = 42,
     n_bootstrap: int = 1000,
     ci_level: float = 0.95,
+    reference_price: float | None = None,
 ) -> DemandElasticityResult:
     """Fit ``log Q = a + epsilon * log P`` by OLS and estimate bootstrap CI with seeded RNG.
 
-    Conventions & Revenue-Maximization Logic:
-    - Revenue ``R(P) = P * Q(P) = exp(a) * P^(1 + epsilon)``.
-    - ``dR / dP = (1 + epsilon) * Q(P)``:
-      - If ``|epsilon| > 1`` and ``epsilon < 0`` (elastic): lowering price increases revenue;
-        suggested band focuses on the lower quartile ``[min_P, q25_P]`` of observed support.
-      - If ``|epsilon| < 1`` (inelastic) or ``epsilon > 0``: raising price increases revenue;
-        suggested band focuses on the upper quartile ``[q75_P, max_P]`` of observed support.
-      - If ``|epsilon|`` is close to ``1`` (within ``0.05``): revenue is locally flat;
-        suggested band focuses on the interquartile region ``[q25_P, q75_P]``.
+    Conventions & CI-Based Regime + Formulaic Revenue Band:
+    - Revenue ``R(P) = P * Q(P) = exp(a) * P^(1 + epsilon)``, so local revenue elasticity is ``1 + epsilon``.
+    - Regime is inferred strictly from the bootstrap confidence interval ``[ci_low, ci_high]``:
+      - ``"elastic"`` iff ``ci_high < -1.0``;
+      - ``"inelastic"`` iff ``ci_low > -1.0 and ci_high <= 0.0``;
+      - ``"positive_slope"`` iff ``ci_low > 0.0``;
+      - ``"inconclusive"`` whenever the CI straddles ``-1.0`` or ``0.0``.
+    - Anchor price ``P0`` is the supplied engine ``reference_price`` (``anchor_source="engine_price"``) or
+      illustrative ``median(prices)`` (``anchor_source="sample_median_illustrative"``).
+    - Local step ``step = clip(0.015 * |1 + epsilon|, 0.005, 0.03)`` defines the suggested band:
+      ``[P0 * exp(-step), P0]`` (elastic), ``[P0, P0 * exp(+step)]`` (inelastic/positive_slope),
+      or ``[P0 * exp(-0.005), P0 * exp(+0.005)]`` (inconclusive), clipped to observed support when unanchored.
     """
     if len(prices) != len(quantities):
         raise BondEngineError(
@@ -74,6 +93,11 @@ def fit_demand_elasticity(
         )
     if isinstance(ci_level, bool) or not (0.0 < ci_level < 1.0):
         raise BondEngineError(ErrorCode.INVALID_INPUT, f"ci_level must be in (0, 1), got {ci_level!r}.")
+    if reference_price is not None:
+        if isinstance(reference_price, bool) or not isinstance(reference_price, (int, float)):
+            raise BondEngineError(ErrorCode.INVALID_INPUT, "reference_price must be a positive finite number.")
+        if not math.isfinite(float(reference_price)) or float(reference_price) <= 0.0:
+            raise BondEngineError(ErrorCode.INVALID_INPUT, f"reference_price must be finite and > 0, got {reference_price!r}.")
 
     p_arr = np.asarray(prices, dtype=np.float64)
     q_arr = np.asarray(quantities, dtype=np.float64)
@@ -136,43 +160,89 @@ def fit_demand_elasticity(
         ci_high = float(np.percentile(eps_boot, 100.0 * (1.0 - alpha / 2.0)))
 
     p_min = float(np.min(p_arr))
-    p_q25 = float(np.percentile(p_arr, 25.0))
-    p_q75 = float(np.percentile(p_arr, 75.0))
+    p_median = float(np.median(p_arr))
     p_max = float(np.max(p_arr))
 
-    if abs(abs(epsilon) - 1.0) <= 0.05 and epsilon < 0.0:
-        regime = "unit_elastic"
-        band = (p_q25, p_q75)
-        rationale = (
-            "Demand is near unit-elastic (|epsilon| ~ 1); expected revenue is locally flat, "
-            "so the central interquartile band [P25, P75] minimizes model-extrapolation risk."
-        )
-    elif epsilon < -1.0:
+    if reference_price is not None:
+        anchor_price = float(reference_price)
+        anchor_source = "engine_price"
+    else:
+        anchor_price = p_median
+        anchor_source = "sample_median_illustrative"
+
+    # Infer regime strictly from the bootstrap confidence interval [ci_low, ci_high].
+    if ci_high < -1.0:
         regime = "elastic"
-        band = (p_min, p_q25)
-        rationale = (
-            "Demand is elastic (|epsilon| > 1, epsilon < 0): percentage quantity response exceeds "
-            "percentage price cut, so pricing in the lower band [min(P), P25] increases expected revenue."
-        )
-    elif epsilon > 0.0:
+    elif ci_low > -1.0 and ci_high <= 0.0:
+        regime = "inelastic"
+    elif ci_low > 0.0:
         regime = "positive_slope"
-        band = (p_q75, p_max)
+    else:
+        regime = "inconclusive"
+
+    rev_elasticity = 1.0 + epsilon
+    step = min(0.03, max(0.005, 0.015 * abs(rev_elasticity)))
+    formula_desc = (
+        f"R(P)=P*Q(P)=exp(a)*P^(1+eps) with E_R={rev_elasticity:+.4f}, "
+        f"step=clip(0.015*|1+eps|, 0.005, 0.03)={step:.4f} around P0={anchor_price:.4f} ({anchor_source})"
+    )
+
+    if regime == "elastic":
+        lo_raw = anchor_price * math.exp(-step)
+        hi_raw = anchor_price
         rationale = (
-            "Estimated elasticity is positive (epsilon > 0) in sample; expected revenue strictly rises "
-            "with price inside observed support [P75, max(P)] (verify potential omitted-variable confounding)."
+            f"Bootstrap CI [{ci_low:.3f}, {ci_high:.3f}] lies strictly below -1.0 (elastic): "
+            f"E_R = 1 + epsilon = {rev_elasticity:+.3f} < 0, so modest price discounts below {anchor_price:.2f} increase model-implied revenue."
+        )
+    elif regime == "inelastic":
+        lo_raw = anchor_price
+        hi_raw = anchor_price * math.exp(step)
+        rationale = (
+            f"Bootstrap CI [{ci_low:.3f}, {ci_high:.3f}] lies strictly in (-1.0, 0.0] (inelastic): "
+            f"E_R = 1 + epsilon = {rev_elasticity:+.3f} > 0, so modest price increases above {anchor_price:.2f} increase model-implied revenue."
+        )
+    elif regime == "positive_slope":
+        lo_raw = anchor_price
+        hi_raw = anchor_price * math.exp(step)
+        rationale = (
+            f"Bootstrap CI [{ci_low:.3f}, {ci_high:.3f}] lies strictly above 0.0 (positive slope in sample): "
+            "investigate omitted-variable / simultaneity confounding before acting on upward price elasticity."
         )
     else:
-        regime = "inelastic"
-        band = (p_q75, p_max)
+        lo_raw = anchor_price * math.exp(-0.005)
+        hi_raw = anchor_price * math.exp(0.005)
         rationale = (
-            "Demand is inelastic (|epsilon| < 1): quantity drops less than proportionally when price rises, "
-            "so pricing in the upper band [P75, max(P)] increases expected revenue."
+            f"Bootstrap CI [{ci_low:.3f}, {ci_high:.3f}] straddles a threshold (-1.0 or 0.0): "
+            "regime is statistically inconclusive, so band stays tightly centered on anchor price."
+        )
+
+    if anchor_source == "sample_median_illustrative":
+        lo_raw = max(p_min, lo_raw)
+        hi_raw = min(p_max, hi_raw)
+        if lo_raw > hi_raw:
+            lo_raw, hi_raw = min(anchor_price, hi_raw), max(anchor_price, lo_raw)
+
+    band = (round(lo_raw, 6), round(hi_raw, 6))
+
+    warnings_list: list[str] = []
+    low_confidence = n < MIN_RECOMMENDED_N
+    if low_confidence:
+        warnings_list.append(
+            f"Small sample size (n={n} < {MIN_RECOMMENDED_N}): OLS slope and percentile bootstrap CI carry high sampling uncertainty."
+        )
+    if regime == "inconclusive":
+        warnings_list.append(
+            "Bootstrap CI straddles decision threshold (-1.0 or 0.0); directional pricing guidance is inconclusive."
+        )
+    if anchor_source == "sample_median_illustrative":
+        warnings_list.append(
+            "No engine reference_price supplied; suggested_price_band is anchored to sample median price (illustrative only)."
         )
 
     assumptions = (
-        "Constant-elasticity log-log functional form: log Q = a + epsilon * log P.",
+        "Constant-elasticity log-log OLS: log Q = a + epsilon * log P (associational fit; no IV/cost shifters).",
         "Ceteris paribus: no unobserved credit, liquidity, or benchmark-curve shifts across RFQs.",
-        f"Recommendations are bounded to the observed sample price support [{p_min:.4f}, {p_max:.4f}].",
+        f"Anchored to {anchor_source} P0 = {anchor_price:.4f}; sample support is [{p_min:.4f}, {p_max:.4f}].",
         "Bundled sample RFQ dataset is synthetically generated with a fixed deterministic seed.",
     )
 
@@ -190,4 +260,11 @@ def fit_demand_elasticity(
         suggested_price_band=band,
         recommendation_rationale=rationale,
         assumptions=assumptions,
+        estimator=ESTIMATOR_NAME,
+        low_confidence=low_confidence,
+        warnings=tuple(warnings_list),
+        limitations=DEFAULT_LIMITATIONS,
+        anchor_price=anchor_price,
+        anchor_source=anchor_source,
+        revenue_band_formula=formula_desc,
     )

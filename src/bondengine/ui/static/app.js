@@ -643,8 +643,10 @@
       $("el-dem-ci").textContent = `[${fmtNum(data.ci_low, 3)}, ${fmtNum(data.ci_high, 3)}]`;
       $("el-dem-r2").textContent = fmtNum(data.r_squared, 4);
       $("el-dem-band").textContent = `[${fmtNum(data.suggested_price_band[0], 2)}, ${fmtNum(data.suggested_price_band[1], 2)}]`;
-      $("el-dem-rationale").textContent = `${data.regime.toUpperCase()}: ${data.recommendation_rationale}`;
-      $("el-dem-assumptions").innerHTML = data.assumptions.map((a) => `<li>${escapeHtml(a)}</li>`).join("");
+      const srcTag = data.is_synthetic ? `[SYNTHETIC SAMPLE: ${data.dataset_label || "n=" + data.n_observations}] ` : "";
+      $("el-dem-rationale").textContent = `${srcTag}${data.regime.toUpperCase()} (${data.estimator || "log_log_ols"}): ${data.recommendation_rationale}`;
+      const notes = [...(data.assumptions || []), ...(data.limitations || []), ...(data.warnings || [])];
+      $("el-dem-assumptions").innerHTML = notes.map((a) => `<li>${escapeHtml(a)}</li>`).join("");
 
       if (typeof Chart !== "undefined" && data.points?.length) {
         destroyChart("demand");

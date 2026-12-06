@@ -21,7 +21,14 @@ StubType = Literal["NONE", "SHORT_FIRST", "LONG_FIRST", "SHORT_LAST", "LONG_LAST
 
 @dataclass(frozen=True)
 class CouponPeriod:
-    """Single accrual and payment period of a bond schedule."""
+    """Single accrual and payment period of a bond schedule.
+
+    Convention for non-par redemption (``redemption_percent != 100``):
+    ``principal_payment`` represents cash paid at redemption/amortization (summing to
+    ``face_value * (redemption_percent / 100)``), whereas ``principal_retired`` is the
+    par-notional reduction ``principal_payment / (redemption_percent / 100)`` (summing to
+    ``face_value``). Coupon accrual always uses remaining par notional.
+    """
 
     index: int
     accrual_start: date
@@ -36,6 +43,7 @@ class CouponPeriod:
     ref_start: date
     ref_end: date
     icma_subperiods: tuple[ICMAReferenceSubperiod, ...]
+    principal_retired: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -188,6 +196,7 @@ def generate_schedule(
             ref_start=subperiods[0].ref_start,
             ref_end=subperiods[-1].ref_end,
             icma_subperiods=subperiods,
+            principal_retired=term_sheet.face_value,
         )
         return BondSchedule(
             term_sheet_id=term_sheet.identifier,
@@ -372,6 +381,9 @@ def generate_schedule(
             principal_pay = amort_map.get(p_end, 0.0)
         else:
             principal_pay = bullet_principal if p_end == maturity else 0.0
+        # Amortization steps specify cash paid including redemption uplift/discount;
+        # par notional retired is cash paid divided by (redemption_percent / 100).
+        principal_ret = principal_pay / redemption_factor if principal_pay > 0.0 else 0.0
 
         periods.append(
             CouponPeriod(
@@ -388,9 +400,10 @@ def generate_schedule(
                 ref_start=subperiods[0].ref_start,
                 ref_end=subperiods[-1].ref_end,
                 icma_subperiods=subperiods,
+                principal_retired=principal_ret,
             )
         )
-        remaining_notional = max(0.0, remaining_notional - principal_pay / redemption_factor)
+        remaining_notional = max(0.0, remaining_notional - principal_ret)
 
     return BondSchedule(
         term_sheet_id=term_sheet.identifier,

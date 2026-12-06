@@ -20,7 +20,7 @@ from bondengine.batch.io import (
     write_batch_ndjson,
 )
 from bondengine.domain.errors import BondEngineError
-from bondengine.domain.termsheet import BondTermSheet, _strict_date
+from bondengine.domain.termsheet import BondTermSheet, strict_date
 from bondengine.pricing.curve import ZeroCurve
 from bondengine.pricing.pricer import price_from_yield
 from bondengine.pricing.yield_solver import yield_from_price
@@ -35,11 +35,11 @@ def _cmd_price(args: argparse.Namespace) -> int:
         coupon_rate=args.coupon,
         frequency=args.freq,
         day_count=args.day_count,
-        issue_date=_strict_date(args.issue, "issue_date"),
-        maturity_date=_strict_date(args.maturity, "maturity_date"),
+        issue_date=strict_date(args.issue, "issue_date"),
+        maturity_date=strict_date(args.maturity, "maturity_date"),
         business_day_convention=args.bdc,
     )
-    settle = _strict_date(args.settlement, "settlement_date")
+    settle = strict_date(args.settlement, "settlement_date")
 
     if args.yield_val is not None:
         res = price_from_yield(ts, settle, args.yield_val, compounding=args.compounding)

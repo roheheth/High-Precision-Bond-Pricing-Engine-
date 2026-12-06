@@ -24,8 +24,25 @@ from bondengine.pricing.pricer import (
 )
 
 _SOLVER_TOL = 1e-12
+_SOLVER_ABS_FLOOR = 1e-15
 _MAX_NEWTON_ITERS = 50
 _MAX_BRENT_ITERS = 200
+
+
+def compute_price_tolerance(
+    target_dirty: float,
+    notional: float,
+    rel_tol: float = _SOLVER_TOL,
+) -> float:
+    """Compute relative + tiny-floor price tolerance across sub-unit (1e-3) and large (1e15) faces.
+
+    Uses ``1e-15 + 0.1 * rel_tol * max(abs(target_dirty), abs(notional))``:
+    - Sub-unit faces (e.g. ``1e-3``) converge to ``~1e-15`` in price (``~1e-12`` in yield).
+    - Standard faces (``1..1000``) converge tightly without 1-day stub drift.
+    - Large faces (``1e9..1e15``) scale safely above IEEE-754 float64 ULP quantization.
+    """
+    scale = max(abs(target_dirty), abs(notional))
+    return _SOLVER_ABS_FLOOR + 0.1 * rel_tol * scale
 
 
 @dataclass(frozen=True)
@@ -60,6 +77,7 @@ def _brent_solve(
     fb: float,
     tol: float = 1e-13,
     max_iter: int = _MAX_BRENT_ITERS,
+    price_tol: float | None = None,
 ) -> tuple[float, int, float]:
     """Deterministic Brent-Dekker bracketed root finder on [a, b] where fa * fb <= 0."""
     if fa == 0.0:
@@ -86,8 +104,9 @@ def _brent_solve(
 
         tol1 = 2.0 * eps * abs(b) + 0.5 * tol
         xm = 0.5 * (c - b)
+        p_tol = tol if price_tol is None else price_tol
 
-        if abs(xm) <= tol1 or abs(fb) <= tol:
+        if abs(xm) <= tol1 or abs(fb) <= p_tol:
             return b, it, abs(fb)
 
         if abs(e) >= tol1 and abs(fa) > abs(fb):
@@ -309,8 +328,8 @@ def yield_from_price(
     f_lo: float = 0.0
     f_hi: float = 0.0
 
-    # Relative price tolerance scales with target magnitude (avoids float64 ULP stall on 1e9+ faces)
-    eff_tol = tol * max(1.0, target_dirty)
+    # Relative price tolerance scales with max(|target|, |notional|) plus 1e-15 floor
+    eff_tol = compute_price_tolerance(target_dirty, term_sheet.face_value, rel_tol=tol)
 
     for it in range(1, _MAX_NEWTON_ITERS + 1):
         try:
@@ -376,10 +395,19 @@ def yield_from_price(
             )
         lo, hi, fa, fb = bracket
 
-    y_root, b_iters, b_res = _brent_solve(objective, lo, hi, fa, fb, tol=min(tol, 1e-13))
+    y_root, b_iters, b_res = _brent_solve(
+        objective,
+        lo,
+        hi,
+        fa,
+        fb,
+        tol=min(tol, 1e-13),
+        price_tol=eff_tol,
+    )
     p_final, _ = _price_and_deriv_yield(cf_sched, y_root, freq, comp)
     final_res = abs(p_final - target_dirty)
-    if not math.isfinite(final_res) or final_res > max(tol * 10.0, 1e-9) * max(1.0, target_dirty):
+    post_tol = max(eff_tol * 100.0, 1e-9 * max(abs(target_dirty), term_sheet.face_value, 1e-3))
+    if not math.isfinite(final_res) or final_res > post_tol:
         raise BondEngineError(
             ErrorCode.NO_YIELD_SOLUTION,
             f"Yield solver failed to converge within tolerance {tol}; final residual {final_res}.",
@@ -455,7 +483,7 @@ def z_spread(
             deriv += -pv * t
         return dirty, deriv
 
-    eff_tol = tol * max(1.0, target_dirty)
+    eff_tol = compute_price_tolerance(target_dirty, term_sheet.face_value, rel_tol=tol)
     z = 0.0
     for it in range(1, _MAX_NEWTON_ITERS + 1):
         try:
@@ -491,11 +519,19 @@ def z_spread(
             f"Unable to bracket Z-spread for target dirty price {target_dirty}.",
         )
     lo, hi, fa, fb = bracket
-    z_root, b_iters, b_res = _brent_solve(obj, lo, hi, fa, fb, tol=min(tol, 1e-13))
+    z_root, b_iters, b_res = _brent_solve(obj, lo, hi, fa, fb, tol=min(tol, 1e-13), price_tol=eff_tol)
+    p_final, _ = eval_and_deriv(z_root)
+    final_res = abs(p_final - target_dirty)
+    post_tol = max(eff_tol * 100.0, 1e-9 * max(abs(target_dirty), term_sheet.face_value, 1e-3))
+    if not math.isfinite(final_res) or final_res > post_tol:
+        raise BondEngineError(
+            ErrorCode.NO_YIELD_SOLUTION,
+            f"Z-spread solver failed to converge within tolerance {tol}; final residual {final_res}.",
+        )
     return ZSpreadResult(
         z_spread=z_root,
         iterations=b_iters,
         method="brent",
-        residual=b_res,
+        residual=final_res,
         curve_hash=curve.content_hash,
     )

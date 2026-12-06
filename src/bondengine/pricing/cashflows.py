@@ -41,7 +41,12 @@ def validate_yield_time_basis(value: str) -> YieldTimeBasis:
 
 @dataclass(frozen=True)
 class CashFlowItem:
-    """Single future cash flow remaining after ``settlement_date``."""
+    """Single future cash flow remaining after ``settlement_date``.
+
+    ``principal_amount`` is the cash flow paid at redemption (scaled by ``redemption_percent/100``),
+    whereas ``principal_retired`` is the par notional retired on that date (``principal_amount``
+    divided by ``redemption_percent/100``). Coupon accrual uses ``notional_start``.
+    """
 
     period_index: int
     accrual_start: date
@@ -56,6 +61,7 @@ class CashFlowItem:
     is_stub: bool
     time_in_periods: float
     time_in_years: float
+    principal_retired: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -233,6 +239,8 @@ def build_cash_flows(
         else:
             time_periods = cum_periods
             time_years = cum_periods / float(freq)
+        # Amortized cash flows (principal_amount) include redemption premium/discount;
+        # remaining notional falls by principal_retired = principal_amount / (redemption_percent / 100).
         coupon_amt = period.notional_start * period.coupon_rate * period.day_count_fraction
         principal_amt = period.principal_payment
         total_amt = coupon_amt + principal_amt
@@ -252,6 +260,7 @@ def build_cash_flows(
                 is_stub=period.is_stub,
                 time_in_periods=time_periods,
                 time_in_years=time_years,
+                principal_retired=period.principal_retired,
             )
         )
 

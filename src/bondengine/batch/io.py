@@ -60,13 +60,19 @@ def _parse_bool_strict(val: Any, default: bool = True) -> bool:
     raise BondEngineError(ErrorCode.INVALID_INPUT, f"Invalid boolean value: {val!r}")
 
 
-def _row_dict_to_request(row_idx: int, raw: dict[str, Any]) -> BatchBondRequest:
+def row_dict_to_request(row_idx: int, raw: dict[str, Any]) -> BatchBondRequest:
     """Convert a CSV or NDJSON record into a BatchBondRequest without swallowing errors."""
     if not isinstance(raw, dict):
         return BatchBondRequest(
             row_index=row_idx,
-            term_sheet={},
+            term_sheet={"identifier": f"ROW-{row_idx}"},
             settlement_date="",
+            pre_error=BondEngineError(
+                ErrorCode.INVALID_INPUT,
+                f"Row {row_idx}: expected a JSON object, got {type(raw).__name__}.",
+                fix_hint="Supply each NDJSON row as a JSON object {...}.",
+                details={"row_index": row_idx, "actual_type": type(raw).__name__},
+            ).to_dict(),
         )
 
     # Check if row already uses nested term_sheet dict (NDJSON API style)
@@ -171,6 +177,92 @@ def _row_dict_to_request(row_idx: int, raw: dict[str, Any]) -> BatchBondRequest:
         )
 
 
+_row_dict_to_request = row_dict_to_request
+
+
+def parse_batch_csv_text(text: str) -> list[BatchBondRequest]:
+    """Parse CSV batch text into ordered ``BatchBondRequest`` objects with isolated errors."""
+    requests: list[BatchBondRequest] = []
+    reader = csv.DictReader(text.splitlines())
+    if reader.fieldnames is None:
+        raise BondEngineError(ErrorCode.INVALID_INPUT, "CSV batch input has no header row.")
+    for idx, row in enumerate(reader):
+        try:
+            requests.append(row_dict_to_request(idx, row))
+        except BondEngineError as exc:
+            requests.append(
+                BatchBondRequest(
+                    row_index=idx,
+                    term_sheet={"identifier": str(row.get("identifier", f"ROW-{idx}"))},
+                    settlement_date=str(row.get("settlement_date", "")),
+                    pre_error=exc.to_dict(),
+                )
+            )
+    return requests
+
+
+def parse_batch_ndjson_text(text: str) -> list[BatchBondRequest]:
+    """Parse NDJSON text into ordered ``BatchBondRequest`` objects with isolated parse errors."""
+    requests: list[BatchBondRequest] = []
+    for idx, line in enumerate(text.splitlines()):
+        stripped = line.strip()
+        if not stripped:
+            requests.append(
+                BatchBondRequest(
+                    row_index=idx,
+                    term_sheet={"identifier": f"ROW-{idx}"},
+                    settlement_date="",
+                    pre_error=BondEngineError(
+                        ErrorCode.INVALID_INPUT,
+                        f"Malformed NDJSON line {idx + 1} (row {idx}): empty line in NDJSON input.",
+                        fix_hint="Remove empty lines or provide a valid JSON object per line.",
+                        details={"row_index": idx, "line": idx + 1},
+                    ).to_dict(),
+                )
+            )
+            continue
+        try:
+            obj = json.loads(stripped)
+            requests.append(row_dict_to_request(idx, obj))
+        except json.JSONDecodeError as exc:
+            requests.append(
+                BatchBondRequest(
+                    row_index=idx,
+                    term_sheet={"identifier": f"ROW-{idx}"},
+                    settlement_date="",
+                    pre_error=BondEngineError(
+                        ErrorCode.INVALID_INPUT,
+                        f"Malformed NDJSON line {idx + 1} (row {idx}): invalid JSON ({exc.msg}: line {idx + 1} column {exc.colno}).",
+                        fix_hint="Fix JSON syntax on this NDJSON line.",
+                        details={"row_index": idx, "line": idx + 1, "column": exc.colno},
+                    ).to_dict(),
+                )
+            )
+        except BondEngineError as exc:
+            requests.append(
+                BatchBondRequest(
+                    row_index=idx,
+                    term_sheet={"identifier": f"ROW-{idx}"},
+                    settlement_date="",
+                    pre_error=exc.to_dict(),
+                )
+            )
+        except Exception as exc:
+            requests.append(
+                BatchBondRequest(
+                    row_index=idx,
+                    term_sheet={"identifier": f"ROW-{idx}"},
+                    settlement_date="",
+                    pre_error=BondEngineError(
+                        ErrorCode.INVALID_INPUT,
+                        f"Row {idx}: malformed NDJSON row ({exc}).",
+                        details={"row_index": idx, "line": idx + 1},
+                    ).to_dict(),
+                )
+            )
+    return requests
+
+
 def load_batch_csv(path: str | Path) -> list[BatchBondRequest]:
     """Load batch bond requests from a CSV file."""
     p = Path(path)
@@ -179,24 +271,7 @@ def load_batch_csv(path: str | Path) -> list[BatchBondRequest]:
             ErrorCode.BATCH_SIZE_LIMIT_EXCEEDED,
             f"CSV file size exceeds limit ({MAX_IO_BYTES} bytes).",
         )
-    requests: list[BatchBondRequest] = []
-    with p.open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle)
-        if reader.fieldnames is None:
-            raise BondEngineError(ErrorCode.INVALID_INPUT, f"Empty batch CSV: {p}")
-        for idx, row in enumerate(reader):
-            try:
-                requests.append(_row_dict_to_request(idx, row))
-            except BondEngineError as exc:
-                requests.append(
-                    BatchBondRequest(
-                        row_index=idx,
-                        term_sheet={"identifier": str(row.get("identifier", f"ROW-{idx}"))},
-                        settlement_date=str(row.get("settlement_date", "")),
-                        pre_error=exc.to_dict(),
-                    )
-                )
-    return requests
+    return parse_batch_csv_text(p.read_text(encoding="utf-8"))
 
 
 def load_batch_ndjson(path: str | Path) -> list[BatchBondRequest]:
@@ -207,37 +282,7 @@ def load_batch_ndjson(path: str | Path) -> list[BatchBondRequest]:
             ErrorCode.BATCH_SIZE_LIMIT_EXCEEDED,
             f"NDJSON file size exceeds limit ({MAX_IO_BYTES} bytes).",
         )
-    requests: list[BatchBondRequest] = []
-    with p.open("r", encoding="utf-8") as handle:
-        for idx, line in enumerate(handle):
-            stripped = line.strip()
-            if not stripped:
-                continue
-            try:
-                obj = json.loads(stripped)
-                requests.append(_row_dict_to_request(idx, obj))
-            except BondEngineError as exc:
-                requests.append(
-                    BatchBondRequest(
-                        row_index=idx,
-                        term_sheet={"identifier": f"ROW-{idx}"},
-                        settlement_date="",
-                        pre_error=exc.to_dict(),
-                    )
-                )
-            except Exception as exc:
-                requests.append(
-                    BatchBondRequest(
-                        row_index=idx,
-                        term_sheet={"identifier": f"ROW-{idx}"},
-                        settlement_date="",
-                        pre_error=BondEngineError(
-                            ErrorCode.INVALID_INPUT,
-                            f"Malformed NDJSON line: {exc}",
-                        ).to_dict(),
-                    )
-                )
-    return requests
+    return parse_batch_ndjson_text(p.read_text(encoding="utf-8"))
 
 
 def write_batch_csv(result: BatchResult, path: str | Path) -> None:

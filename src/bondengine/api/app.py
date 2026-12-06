@@ -36,13 +36,14 @@ from bondengine.api.schemas import (
 from bondengine.api.verifier import run_invariant_suite
 from bondengine.batch.engine import BatchBondRequest, run_batch
 from bondengine.batch.io import (
-    _row_dict_to_request,
     generate_sample_curve,
     load_batch_csv,
+    parse_batch_csv_text,
+    parse_batch_ndjson_text,
 )
 from bondengine.domain.errors import BondEngineError, ErrorCode
 from bondengine.domain.schedule import generate_schedule
-from bondengine.domain.termsheet import BondTermSheet, _strict_date, parse_term_sheet
+from bondengine.domain.termsheet import BondTermSheet, parse_term_sheet, strict_date
 from bondengine.elasticity.demand_fit import fit_demand_elasticity
 from bondengine.elasticity.price_yield import compute_price_yield_elasticity
 from bondengine.pricing.curve import CurveInterpolation, ZeroCurve
@@ -198,7 +199,7 @@ async def health() -> dict[str, Any]:
 @app.post("/price")
 def post_price(req: PriceRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
-    settle = _strict_date(req.settlement_date, "settlement_date")
+    settle = strict_date(req.settlement_date, "settlement_date")
     rounding = _parse_rounding(req.rounding)
 
     if req.curve is not None:
@@ -335,7 +336,7 @@ def post_price(req: PriceRequestSchema) -> dict[str, Any]:
 @app.post("/yield")
 def post_yield(req: YieldRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
-    settle = _strict_date(req.settlement_date, "settlement_date")
+    settle = strict_date(req.settlement_date, "settlement_date")
     comp = parse_compounding(req.compounding)
     rounding = _parse_rounding(req.rounding)
 
@@ -441,7 +442,7 @@ def post_schedule(req: ScheduleRequestSchema) -> dict[str, Any]:
 @app.post("/risk")
 def post_risk(req: RiskRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
-    settle = _strict_date(req.settlement_date, "settlement_date")
+    settle = strict_date(req.settlement_date, "settlement_date")
     comp = parse_compounding(req.compounding)
 
     cmp = verify_risk_with_bump(
@@ -510,7 +511,7 @@ def post_risk(req: RiskRequestSchema) -> dict[str, Any]:
 @app.post("/elasticity/price-yield")
 def post_elasticity_price_yield(req: PriceYieldElasticityRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
-    settle = _strict_date(req.settlement_date, "settlement_date")
+    settle = strict_date(req.settlement_date, "settlement_date")
     res = compute_price_yield_elasticity(
         ts,
         settle,
@@ -531,20 +532,14 @@ def post_elasticity_price_yield(req: PriceYieldElasticityRequestSchema) -> dict[
     }
 
 
-@app.post("/elasticity/demand")
-def post_elasticity_demand(req: DemandElasticityRequestSchema) -> Any:
-    if not _HEAVY_ENDPOINT_SEM.acquire(blocking=False):
-        return _busy_response()
-    try:
-        fit = fit_demand_elasticity(
-            req.prices,
-            req.quantities,
-            seed=req.seed,
-            n_bootstrap=req.n_bootstrap,
-            ci_level=req.ci_level,
-        )
-    finally:
-        _HEAVY_ENDPOINT_SEM.release()
+def _demand_fit_to_response(
+    fit: Any,
+    prices: list[float],
+    quantities: list[float],
+    *,
+    is_synthetic: bool = False,
+    dataset_label: str = "caller_supplied",
+) -> dict[str, Any]:
     return {
         "n_observations": fit.n_observations,
         "intercept_a": fit.intercept_a,
@@ -559,14 +554,54 @@ def post_elasticity_demand(req: DemandElasticityRequestSchema) -> Any:
         "suggested_price_band": list(fit.suggested_price_band),
         "recommendation_rationale": fit.recommendation_rationale,
         "assumptions": list(fit.assumptions),
-        "points": [{"price": p, "quantity": q} for p, q in zip(req.prices, req.quantities)],
+        "estimator": fit.estimator,
+        "low_confidence": fit.low_confidence,
+        "warnings": list(fit.warnings),
+        "limitations": list(fit.limitations),
+        "anchor_price": fit.anchor_price,
+        "anchor_source": fit.anchor_source,
+        "revenue_band_formula": fit.revenue_band_formula,
+        "is_synthetic": is_synthetic,
+        "dataset_label": dataset_label,
+        "points": [{"price": p, "quantity": q} for p, q in zip(prices, quantities)],
     }
+
+
+@app.post("/elasticity/demand")
+def post_elasticity_demand(req: DemandElasticityRequestSchema) -> Any:
+    ref_price = req.reference_price
+    if ref_price is None and req.bond is not None:
+        ts = _to_term_sheet(req.bond.term_sheet)
+        settle = strict_date(req.bond.settlement_date, "bond.settlement_date")
+        comp = parse_compounding(req.bond.compounding)
+        ref_price = price_from_yield(
+            ts,
+            settle,
+            req.bond.yield_value,
+            compounding=comp,
+            discount_on_payment_date=req.bond.discount_on_payment_date,
+            yield_time_basis=req.bond.yield_time_basis,
+        ).clean_price
+    if not _HEAVY_ENDPOINT_SEM.acquire(blocking=False):
+        return _busy_response()
+    try:
+        fit = fit_demand_elasticity(
+            req.prices,
+            req.quantities,
+            seed=req.seed,
+            n_bootstrap=req.n_bootstrap,
+            ci_level=req.ci_level,
+            reference_price=ref_price,
+        )
+    finally:
+        _HEAVY_ENDPOINT_SEM.release()
+    return _demand_fit_to_response(fit, req.prices, req.quantities)
 
 
 @app.post("/zspread")
 def post_zspread(req: ZSpreadRequestSchema) -> dict[str, Any]:
     ts = _to_term_sheet(req.term_sheet)
-    settle = _strict_date(req.settlement_date, "settlement_date")
+    settle = strict_date(req.settlement_date, "settlement_date")
     curve = _to_curve(req.curve)
     res = z_spread(
         ts,
@@ -650,46 +685,9 @@ async def post_batch(
         batch_requests: list[BatchBondRequest] = []
         if upload_text is not None:
             if upload_filename.endswith(".ndjson") or upload_filename.endswith(".jsonl"):
-                for idx, line in enumerate(upload_text.splitlines()):
-                    s = line.strip()
-                    if not s:
-                        continue
-                    try:
-                        batch_requests.append(_row_dict_to_request(idx, json.loads(s)))
-                    except BondEngineError as exc:
-                        batch_requests.append(
-                            BatchBondRequest(
-                                row_index=idx,
-                                term_sheet={"identifier": f"ROW-{idx}"},
-                                settlement_date="",
-                                pre_error=exc.to_dict(),
-                            )
-                        )
-                    except Exception as exc:
-                        batch_requests.append(
-                            BatchBondRequest(
-                                row_index=idx,
-                                term_sheet={"identifier": f"ROW-{idx}"},
-                                settlement_date="",
-                                pre_error=BondEngineError(ErrorCode.INVALID_INPUT, str(exc)).to_dict(),
-                            )
-                        )
+                batch_requests = parse_batch_ndjson_text(upload_text)
             else:
-                reader = csv.DictReader(upload_text.splitlines())
-                if reader.fieldnames is None:
-                    raise BondEngineError(ErrorCode.INVALID_INPUT, "Uploaded CSV file has no header row.")
-                for idx, row in enumerate(reader):
-                    try:
-                        batch_requests.append(_row_dict_to_request(idx, row))
-                    except BondEngineError as exc:
-                        batch_requests.append(
-                            BatchBondRequest(
-                                row_index=idx,
-                                term_sheet={"identifier": str(row.get("identifier", f"ROW-{idx}"))},
-                                settlement_date=str(row.get("settlement_date", "")),
-                                pre_error=exc.to_dict(),
-                            )
-                        )
+                batch_requests = parse_batch_csv_text(upload_text)
         elif json_items is not None:
             for idx, item in enumerate(json_items):
                 batch_requests.append(
@@ -782,22 +780,13 @@ def get_sample_demand(seed: int = Query(default=42, ge=0, le=2**32 - 1)) -> dict
         quantities = [q for _, q in pts]
 
     fit = fit_demand_elasticity(prices, quantities, seed=seed)
-    return {
-        "n_observations": fit.n_observations,
-        "intercept_a": fit.intercept_a,
-        "epsilon": fit.epsilon,
-        "r_squared": fit.r_squared,
-        "ci_level": fit.ci_level,
-        "ci_low": fit.ci_low,
-        "ci_high": fit.ci_high,
-        "seed": fit.seed,
-        "n_bootstrap": fit.n_bootstrap,
-        "regime": fit.regime,
-        "suggested_price_band": list(fit.suggested_price_band),
-        "recommendation_rationale": fit.recommendation_rationale,
-        "assumptions": list(fit.assumptions),
-        "points": [{"price": p, "quantity": q} for p, q in zip(prices, quantities)],
-    }
+    return _demand_fit_to_response(
+        fit,
+        prices,
+        quantities,
+        is_synthetic=True,
+        dataset_label=f"synthetic seeded RFQs (n={len(prices)})",
+    )
 
 
 @app.get("/samples/bonds")
