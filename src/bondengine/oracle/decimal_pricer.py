@@ -33,11 +33,17 @@ def decimal_price_from_yield(
     y: float,
     compounding: Compounding | str = Compounding.PERIODIC,
     schedule: BondSchedule | None = None,
+    discount_on_payment_date: bool = False,
 ) -> DecimalPriceResult:
     """Reference Decimal implementation (prec=50) of price-from-yield."""
     comp = parse_compounding(compounding)
     yf = validate_yield_for_compounding(y, term_sheet.frequency.value, comp)
-    cf_sched = build_cash_flows(term_sheet, settlement_date, schedule=schedule)
+    cf_sched = build_cash_flows(
+        term_sheet,
+        settlement_date,
+        schedule=schedule,
+        discount_on_payment_date=discount_on_payment_date,
+    )
 
     if cf_sched.is_matured or not cf_sched.items:
         return DecimalPriceResult(
@@ -123,9 +129,15 @@ def decimal_price_from_curve(
     curve: ZeroCurve,
     spread: float = 0.0,
     schedule: BondSchedule | None = None,
+    discount_on_payment_date: bool = False,
 ) -> DecimalPriceResult:
     """Reference Decimal implementation (prec=50) of curve pricing with Z-spread."""
-    cf_sched = build_cash_flows(term_sheet, settlement_date, schedule=schedule)
+    cf_sched = build_cash_flows(
+        term_sheet,
+        settlement_date,
+        schedule=schedule,
+        discount_on_payment_date=discount_on_payment_date,
+    )
     if cf_sched.is_matured or not cf_sched.items:
         return DecimalPriceResult(
             clean_price=Decimal(0),

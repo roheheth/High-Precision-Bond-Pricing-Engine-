@@ -52,6 +52,7 @@ def compute_price_yield_elasticity(
     compounding: Compounding | str = Compounding.PERIODIC,
     shock_bps: Sequence[float] = DEFAULT_SHOCK_BPS,
     schedule: BondSchedule | None = None,
+    discount_on_payment_date: bool = False,
 ) -> PriceYieldElasticityResult:
     """Compute price-yield elasticity and exact vs Taylor shock curve.
 
@@ -59,7 +60,12 @@ def compute_price_yield_elasticity(
         ``epsilon = (dP / dy) * (y / P) = -ModifiedDuration * y``
     """
     comp = parse_compounding(compounding)
-    cf_sched = build_cash_flows(term_sheet, settlement_date, schedule=schedule)
+    cf_sched = build_cash_flows(
+        term_sheet,
+        settlement_date,
+        schedule=schedule,
+        discount_on_payment_date=discount_on_payment_date,
+    )
     freq = term_sheet.frequency.value
     risk = compute_risk_from_cashflows(
         cf_sched,

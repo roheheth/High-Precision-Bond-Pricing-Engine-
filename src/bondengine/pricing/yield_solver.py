@@ -244,6 +244,7 @@ def yield_from_price(
     schedule: BondSchedule | None = None,
     initial_guess: float | None = None,
     tol: float = _SOLVER_TOL,
+    discount_on_payment_date: bool = False,
 ) -> YieldSolveResult:
     """Solve yield-to-maturity from clean or dirty price via Newton-Raphson with Brent fallback.
 
@@ -257,7 +258,12 @@ def yield_from_price(
         )
 
     comp = parse_compounding(compounding)
-    cf_sched = build_cash_flows(term_sheet, settlement_date, schedule=schedule)
+    cf_sched = build_cash_flows(
+        term_sheet,
+        settlement_date,
+        schedule=schedule,
+        discount_on_payment_date=discount_on_payment_date,
+    )
     if cf_sched.is_matured or not cf_sched.items:
         raise BondEngineError(
             ErrorCode.NO_YIELD_SOLUTION,
@@ -387,6 +393,7 @@ def z_spread(
     is_clean: bool = True,
     schedule: BondSchedule | None = None,
     tol: float = _SOLVER_TOL,
+    discount_on_payment_date: bool = False,
 ) -> ZSpreadResult:
     """Solve constant continuous zero-spread ``z`` over ``curve`` matching target price.
 
@@ -398,7 +405,12 @@ def z_spread(
             ErrorCode.INVALID_PRICE,
             f"Target price must be a finite number, got {price!r}.",
         )
-    cf_sched = build_cash_flows(term_sheet, settlement_date, schedule=schedule)
+    cf_sched = build_cash_flows(
+        term_sheet,
+        settlement_date,
+        schedule=schedule,
+        discount_on_payment_date=discount_on_payment_date,
+    )
     if cf_sched.is_matured or not cf_sched.items:
         raise BondEngineError(
             ErrorCode.NO_YIELD_SOLUTION,

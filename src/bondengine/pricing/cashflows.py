@@ -100,22 +100,47 @@ def _accrued_year_fraction(
     return year_fraction(period.accrual_start, settlement_date, day_count)
 
 
+def payment_date_year_fraction(
+    settlement_date: date,
+    payment_date: date,
+    day_count: DayCountConvention,
+) -> float:
+    """Year fraction from ``settlement_date`` to adjusted ``payment_date``.
+
+    Uses ``day_count`` directly for ACT/365F, ACT/360, 30/360 US, 30E/360, and ACT/ACT ISDA;
+    falls back to ACT/365F when ``day_count`` is ACT/ACT ICMA (which requires a single coupon
+    reference period and is undefined over arbitrary multi-year spans).
+    """
+    if payment_date <= settlement_date:
+        return 0.0
+    effective_dc = (
+        DayCountConvention.ACT_365F
+        if day_count == DayCountConvention.ACT_ACT_ICMA
+        else day_count
+    )
+    return year_fraction(settlement_date, payment_date, effective_dc)
+
+
 def build_cash_flows(
     term_sheet: BondTermSheet,
     settlement_date: date,
     schedule: BondSchedule | None = None,
+    discount_on_payment_date: bool = False,
 ) -> CashFlowSchedule:
     """Compute accrued interest and future discounted-time cash flows for ``settlement_date``.
 
-    Time-to-cashflow convention (Street / ISMA):
-    - Let ``f`` be coupon frequency per year.
-    - For the active period containing ``settlement_date``:
-      ``yf_rem = max(0.0, period.day_count_fraction - yf_accrued)`` so ``yf_accrued + yf_rem == period.day_count_fraction``.
-      If the active period is regular (non-stub and non-zero-coupon bullet), remaining fractional periods
-      is ``w = yf_rem / period.day_count_fraction`` (exactly ``1.0`` on a coupon date).
-      If the active period is a stub or zero-coupon bullet, remaining fractional periods is ``w = f * yf_rem``.
-    - Each subsequent regular period adds ``1.0`` period; each subsequent stub period adds ``f * period.day_count_fraction``.
-    - ``time_in_years = time_in_periods / f``.
+    Time-to-cashflow convention:
+    - Default (``discount_on_payment_date=False``, Street / ISMA):
+      Let ``f`` be coupon frequency per year. For the active period containing ``settlement_date``,
+      ``yf_rem = max(0.0, period.day_count_fraction - yf_accrued)``; remaining periods is
+      ``yf_rem / period.day_count_fraction`` (regular) or ``f * yf_rem`` (stub/zero-coupon).
+      Each subsequent regular period adds ``1.0`` period; each stub adds ``f * dcf``.
+      ``time_in_years = time_in_periods / f``.
+    - When ``discount_on_payment_date=True``:
+      ``time_in_years`` is the year fraction from ``settlement_date`` to each period's
+      calendar-adjusted ``payment_date`` (via ``payment_date_year_fraction``), and
+      ``time_in_periods = time_in_years * f``. Accrued interest and coupon amounts remain
+      computed on UNADJUSTED accrual dates.
     """
     validate_settlement_date(term_sheet, settlement_date)
     sched = schedule if schedule is not None else generate_schedule(term_sheet)
@@ -167,7 +192,14 @@ def build_cash_flows(
                 delta_periods = 1.0
 
         cum_periods += delta_periods
-        time_years = cum_periods / float(freq)
+        if discount_on_payment_date:
+            time_years = payment_date_year_fraction(
+                settlement_date, period.payment_date, term_sheet.day_count
+            )
+            time_periods = time_years * float(freq)
+        else:
+            time_periods = cum_periods
+            time_years = cum_periods / float(freq)
         coupon_amt = period.notional_start * period.coupon_rate * period.day_count_fraction
         principal_amt = period.principal_payment
         total_amt = coupon_amt + principal_amt
@@ -185,7 +217,7 @@ def build_cash_flows(
                 principal_amount=principal_amt,
                 total_amount=total_amt,
                 is_stub=period.is_stub,
-                time_in_periods=cum_periods,
+                time_in_periods=time_periods,
                 time_in_years=time_years,
             )
         )

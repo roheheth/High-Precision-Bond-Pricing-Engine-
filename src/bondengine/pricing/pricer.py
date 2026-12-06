@@ -247,13 +247,19 @@ def price_from_yield(
     schedule: BondSchedule | None = None,
     rounding: RoundingMode = RoundingMode.HALF_UP,
     price_decimals: int = 4,
+    discount_on_payment_date: bool = False,
 ) -> PriceResult:
     """Compute clean price, accrued interest, dirty price, and audit trail from yield ``y``.
 
     Evaluation order is strictly forward along chronological cash flows in float64.
     """
     comp = parse_compounding(compounding)
-    cf_sched = build_cash_flows(term_sheet, settlement_date, schedule=schedule)
+    cf_sched = build_cash_flows(
+        term_sheet,
+        settlement_date,
+        schedule=schedule,
+        discount_on_payment_date=discount_on_payment_date,
+    )
     return price_from_cashflows_yield(
         cf_sched,
         y=y,
@@ -272,6 +278,7 @@ def price_from_curve(
     schedule: BondSchedule | None = None,
     rounding: RoundingMode = RoundingMode.HALF_UP,
     price_decimals: int = 4,
+    discount_on_payment_date: bool = False,
 ) -> PriceResult:
     """Price a bond by discounting each cash flow against ``curve`` plus continuous ``spread`` (Z-spread).
 
@@ -282,7 +289,12 @@ def price_from_curve(
     """
     if isinstance(spread, bool) or not math.isfinite(spread):
         raise BondEngineError(ErrorCode.INVALID_YIELD, f"Spread must be finite, got {spread!r}.")
-    cf_sched = build_cash_flows(term_sheet, settlement_date, schedule=schedule)
+    cf_sched = build_cash_flows(
+        term_sheet,
+        settlement_date,
+        schedule=schedule,
+        discount_on_payment_date=discount_on_payment_date,
+    )
 
     if cf_sched.is_matured or not cf_sched.items:
         return PriceResult(

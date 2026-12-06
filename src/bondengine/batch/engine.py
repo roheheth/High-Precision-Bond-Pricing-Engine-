@@ -28,7 +28,7 @@ from bondengine.domain.schedule import (
     _is_end_of_month,
 )
 from bondengine.domain.termsheet import BondTermSheet, parse_term_sheet
-from bondengine.pricing.cashflows import validate_settlement_date
+from bondengine.pricing.cashflows import payment_date_year_fraction, validate_settlement_date
 from bondengine.pricing.curve import CurveInterpolation, ZeroCurve
 from bondengine.pricing.pricer import (
     Compounding,
@@ -58,6 +58,7 @@ class BatchBondRequest:
     is_clean_price: bool = True
     compounding: Compounding | str = Compounding.PERIODIC
     rounding: RoundingMode = RoundingMode.HALF_UP
+    discount_on_payment_date: bool = False
 
 
 @dataclass(frozen=True)
@@ -291,6 +292,7 @@ def _vectorized_newton_yields(
 def _extract_bond_cf_arrays(
     ts: BondTermSheet,
     settle: date,
+    discount_on_payment_date: bool = False,
 ) -> tuple[bool, float, list[float], list[float], list[float]]:
     """Fast zero-dataclass cash-flow extraction matching generate_schedule + build_cash_flows.
 
@@ -337,8 +339,13 @@ def _extract_bond_cf_arrays(
             yf_acc = year_fraction(issue, settle, dc) if settle > issue else 0.0
 
         yf_rem = max(0.0, dcf - yf_acc)
-        t_per = f_float * yf_rem
-        t_yr = t_per / f_float
+        if discount_on_payment_date:
+            pay_date = ts.holiday_calendar.adjust(maturity, ts.business_day_convention)
+            t_yr = payment_date_year_fraction(settle, pay_date, dc)
+            t_per = t_yr * f_float
+        else:
+            t_per = f_float * yf_rem
+            t_yr = t_per / f_float
         principal = ts.face_value * (ts.redemption_percent / 100.0)
         return False, 0.0, [principal], [t_per], [t_yr]
 
@@ -507,8 +514,15 @@ def _extract_bond_cf_arrays(
 
         cum_periods += delta_p
         amounts.append(remaining_notional * c_rate * dcf + principal_pay)
-        t_periods_list.append(cum_periods)
-        t_years_list.append(cum_periods / f_float)
+        if discount_on_payment_date:
+            pay_date = ts.holiday_calendar.adjust(p_end, ts.business_day_convention)
+            t_yr = payment_date_year_fraction(settle, pay_date, dc)
+            t_per = t_yr * f_float
+        else:
+            t_per = cum_periods
+            t_yr = cum_periods / f_float
+        t_periods_list.append(t_per)
+        t_years_list.append(t_yr)
         remaining_notional = max(0.0, remaining_notional - principal_pay)
 
     return not amounts, accrued_interest, amounts, t_periods_list, t_years_list
@@ -587,10 +601,18 @@ def run_batch(
                 ts.step_up_schedule,
                 ts.amortization_schedule,
                 settle,
+                req.discount_on_payment_date,
+                ts.business_day_convention if req.discount_on_payment_date else None,
+                ts.holiday_calendar.holidays if req.discount_on_payment_date else None,
+                ts.holiday_calendar.weekend_days if req.discount_on_payment_date else None,
             )
             cached = cf_cache.get(cf_key)
             if cached is None:
-                cached = _extract_bond_cf_arrays(ts, settle)
+                cached = _extract_bond_cf_arrays(
+                    ts,
+                    settle,
+                    discount_on_payment_date=req.discount_on_payment_date,
+                )
                 cf_cache[cf_key] = cached
             is_matured, acc_val, amts, tps, tys = cached
 
@@ -872,7 +894,14 @@ def _run_yield_solve_kernel(
             continue
         pos, ts, settle, _, t_price, is_clean, comp, _ = prepared[i]
         try:
-            res = yield_from_price(ts, settle, t_price, is_clean=is_clean, compounding=comp)
+            res = yield_from_price(
+                ts,
+                settle,
+                t_price,
+                is_clean=is_clean,
+                compounding=comp,
+                discount_on_payment_date=requests[pos].discount_on_payment_date,
+            )
             solved_y[i] = res.yield_value
             methods[i] = res.method
             iter_counts[i] = res.iterations

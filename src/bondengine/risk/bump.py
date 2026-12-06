@@ -46,6 +46,7 @@ def verify_risk_with_bump(
     cvx_tol: float = 1e-2,
     dv01_tol: float = 1e-6,
     schedule: BondSchedule | None = None,
+    discount_on_payment_date: bool = False,
 ) -> BumpComparison:
     """Verify analytical Modified duration, Convexity, and DV01 via central finite differences.
 
@@ -60,7 +61,12 @@ def verify_risk_with_bump(
             f"bump_bp must be finite and > 0, got {bump_bp!r}.",
         )
     comp = parse_compounding(compounding)
-    cf_sched = build_cash_flows(term_sheet, settlement_date, schedule=schedule)
+    cf_sched = build_cash_flows(
+        term_sheet,
+        settlement_date,
+        schedule=schedule,
+        discount_on_payment_date=discount_on_payment_date,
+    )
     analytic = compute_risk_from_cashflows(
         cf_sched,
         y=y,

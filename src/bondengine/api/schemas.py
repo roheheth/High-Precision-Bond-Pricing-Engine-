@@ -53,6 +53,7 @@ class PriceRequestSchema(BaseModel):
     rounding: str = "ROUND_HALF_UP"
     price_decimals: int = Field(default=4, ge=0, le=10)
     include_risk: bool = True
+    discount_on_payment_date: bool = False
 
 
 class YieldRequestSchema(BaseModel):
@@ -64,6 +65,7 @@ class YieldRequestSchema(BaseModel):
     compounding: str = "periodic"
     rounding: str = "ROUND_HALF_UP"
     price_decimals: int = Field(default=4, ge=0, le=10)
+    discount_on_payment_date: bool = False
 
 
 class ScheduleRequestSchema(BaseModel):
@@ -79,6 +81,7 @@ class RiskRequestSchema(BaseModel):
     compounding: str = "periodic"
     bump_bp: float = Field(default=1.0, gt=0.0, le=100.0)
     shock_bp: float = Field(default=50.0, ge=-1000.0, le=1000.0)
+    discount_on_payment_date: bool = False
 
 
 class PriceYieldElasticityRequestSchema(BaseModel):
@@ -87,6 +90,7 @@ class PriceYieldElasticityRequestSchema(BaseModel):
     settlement_date: str
     yield_value: float
     compounding: str = "periodic"
+    discount_on_payment_date: bool = False
 
 
 class DemandElasticityRequestSchema(BaseModel):
@@ -105,6 +109,7 @@ class ZSpreadRequestSchema(BaseModel):
     price: float
     is_clean: bool = True
     curve: CurvePayloadSchema
+    discount_on_payment_date: bool = False
 
 
 class BatchJsonRowSchema(BaseModel):
@@ -115,6 +120,7 @@ class BatchJsonRowSchema(BaseModel):
     target_price: float | None = None
     is_clean_price: bool = True
     compounding: str = "periodic"
+    discount_on_payment_date: bool = False
 
 
 class BatchJsonRequestSchema(BaseModel):

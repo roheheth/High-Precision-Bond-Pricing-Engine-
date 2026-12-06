@@ -154,10 +154,16 @@ def compute_risk_metrics(
     y: float,
     compounding: Compounding | str = Compounding.PERIODIC,
     schedule: BondSchedule | None = None,
+    discount_on_payment_date: bool = False,
 ) -> RiskMetrics:
     """Compute analytical Macaulay duration, Modified duration, Convexity, and DV01."""
     comp = parse_compounding(compounding)
-    cf_sched = build_cash_flows(term_sheet, settlement_date, schedule=schedule)
+    cf_sched = build_cash_flows(
+        term_sheet,
+        settlement_date,
+        schedule=schedule,
+        discount_on_payment_date=discount_on_payment_date,
+    )
     return compute_risk_from_cashflows(
         cf_sched,
         y=y,
