@@ -29,7 +29,13 @@ from bondengine.domain.schedule import (
 )
 from bondengine.domain.termsheet import BondTermSheet, parse_term_sheet
 from bondengine.pricing.cashflows import payment_date_year_fraction, validate_settlement_date
-from bondengine.pricing.curve import CurveInterpolation, ZeroCurve
+from bondengine.pricing.curve import (
+    CurveInterpolation,
+    CurveTimeBasis,
+    ZeroCurve,
+    validate_curve_settlement,
+    validate_curve_time_basis,
+)
 from bondengine.pricing.pricer import (
     Compounding,
     RoundingMode,
@@ -82,6 +88,7 @@ class BatchRowResult:
     solver_method: str | None = None
     solver_iterations: int | None = None
     curve_hash: str | None = None
+    time_basis: str | None = None
     error: dict[str, Any] | None = None
 
 
@@ -293,6 +300,8 @@ def _extract_bond_cf_arrays(
     ts: BondTermSheet,
     settle: date,
     discount_on_payment_date: bool = False,
+    curve_as_of_date: date | None = None,
+    curve_time_basis: CurveTimeBasis = "period_count",
 ) -> tuple[bool, float, list[float], list[float], list[float]]:
     """Fast zero-dataclass cash-flow extraction matching generate_schedule + build_cash_flows.
 
@@ -339,13 +348,19 @@ def _extract_bond_cf_arrays(
             yf_acc = year_fraction(issue, settle, dc) if settle > issue else 0.0
 
         yf_rem = max(0.0, dcf - yf_acc)
+        pay_date = (
+            ts.holiday_calendar.adjust(maturity, ts.business_day_convention)
+            if (discount_on_payment_date or (curve_as_of_date is not None and curve_time_basis == "act365f"))
+            else maturity
+        )
         if discount_on_payment_date:
-            pay_date = ts.holiday_calendar.adjust(maturity, ts.business_day_convention)
             t_yr = payment_date_year_fraction(settle, pay_date, dc)
             t_per = t_yr * f_float
         else:
             t_per = f_float * yf_rem
             t_yr = t_per / f_float
+        if curve_as_of_date is not None and curve_time_basis == "act365f":
+            t_yr = max(0.0, (pay_date - curve_as_of_date).days / 365.0)
         principal = ts.face_value * (ts.redemption_percent / 100.0)
         return False, 0.0, [principal], [t_per], [t_yr]
 
@@ -514,13 +529,19 @@ def _extract_bond_cf_arrays(
 
         cum_periods += delta_p
         amounts.append(remaining_notional * c_rate * dcf + principal_pay)
+        pay_date = (
+            ts.holiday_calendar.adjust(p_end, ts.business_day_convention)
+            if (discount_on_payment_date or (curve_as_of_date is not None and curve_time_basis == "act365f"))
+            else p_end
+        )
         if discount_on_payment_date:
-            pay_date = ts.holiday_calendar.adjust(p_end, ts.business_day_convention)
             t_yr = payment_date_year_fraction(settle, pay_date, dc)
             t_per = t_yr * f_float
         else:
             t_per = cum_periods
             t_yr = cum_periods / f_float
+        if curve_as_of_date is not None and curve_time_basis == "act365f":
+            t_yr = max(0.0, (pay_date - curve_as_of_date).days / 365.0)
         t_periods_list.append(t_per)
         t_years_list.append(t_yr)
         remaining_notional = max(0.0, remaining_notional - principal_pay)
@@ -532,6 +553,8 @@ def run_batch(
     requests: Sequence[BatchBondRequest],
     curve: ZeroCurve | None = None,
     max_batch_size: int = 250_000,
+    allow_curve_date_mismatch: bool = False,
+    time_basis: CurveTimeBasis | str = "period_count",
 ) -> BatchResult:
     """Price or solve yields for a batch of bonds in vectorized NumPy while preserving order.
 
@@ -539,6 +562,7 @@ def run_batch(
     - No Python per-cash-flow loops occur in the discounting, risk, or Newton-Raphson hot paths.
     """
     t0 = time.perf_counter()
+    resolved_basis: CurveTimeBasis = validate_curve_time_basis(time_basis) if curve is not None else "period_count"
     n_total = len(requests)
     if n_total > max_batch_size:
         raise BondEngineError(
@@ -586,6 +610,10 @@ def run_batch(
             )
             settle = _parse_settlement_date(req.settlement_date)
             comp = parse_compounding(req.compounding)
+            is_curve_row = curve is not None and req.yield_value is None and req.target_price is None
+            if is_curve_row and curve is not None:
+                validate_curve_settlement(curve, settle, allow_mismatch=allow_curve_date_mismatch)
+            uses_pay_date = req.discount_on_payment_date or (is_curve_row and resolved_basis == "act365f")
 
             cf_key = (
                 ts.face_value,
@@ -602,9 +630,11 @@ def run_batch(
                 ts.amortization_schedule,
                 settle,
                 req.discount_on_payment_date,
-                ts.business_day_convention if req.discount_on_payment_date else None,
-                ts.holiday_calendar.holidays if req.discount_on_payment_date else None,
-                ts.holiday_calendar.weekend_days if req.discount_on_payment_date else None,
+                resolved_basis if is_curve_row else "period_count",
+                curve.as_of_date if (is_curve_row and curve is not None and resolved_basis == "act365f") else None,
+                ts.business_day_convention if uses_pay_date else None,
+                ts.holiday_calendar.holidays if uses_pay_date else None,
+                ts.holiday_calendar.weekend_days if uses_pay_date else None,
             )
             cached = cf_cache.get(cf_key)
             if cached is None:
@@ -612,11 +642,13 @@ def run_batch(
                     ts,
                     settle,
                     discount_on_payment_date=req.discount_on_payment_date,
+                    curve_as_of_date=curve.as_of_date if (is_curve_row and curve is not None) else None,
+                    curve_time_basis=resolved_basis if is_curve_row else "period_count",
                 )
                 cf_cache[cf_key] = cached
             is_matured, acc_val, amts, tps, tys = cached
 
-            if curve is not None and req.yield_value is None and req.target_price is None:
+            if is_curve_row and curve is not None:
                 if is_matured or not amts:
                     row_outputs[pos] = BatchRowResult(
                         row_index=req.row_index,
@@ -629,6 +661,7 @@ def run_batch(
                         accrued_interest_rounded=0.0,
                         dirty_price_rounded=0.0,
                         curve_hash=curve.content_hash,
+                        time_basis=resolved_basis,
                     )
                 else:
                     prepared_curve.append((pos, ts, settle, acc_val, req.rounding))
@@ -711,7 +744,15 @@ def run_batch(
     # 2. Execute vectorized curve pricing
     if prepared_curve and curve is not None:
         _run_curve_price_kernel(
-            prepared_curve, c_amounts, c_tp, c_ty, c_counts, curve, requests, row_outputs
+            prepared_curve,
+            c_amounts,
+            c_tp,
+            c_ty,
+            c_counts,
+            curve,
+            resolved_basis,
+            requests,
+            row_outputs,
         )
 
     # 3. Execute vectorized yield solving (with Brent fallback for non-converged rows)
@@ -818,6 +859,7 @@ def _run_curve_price_kernel(
     t_years: list[float],
     counts: list[int],
     curve: ZeroCurve,
+    time_basis: CurveTimeBasis,
     requests: Sequence[BatchBondRequest],
     row_outputs: list[BatchRowResult | None],
 ) -> None:
@@ -843,6 +885,7 @@ def _run_curve_price_kernel(
             accrued_interest_rounded=round_price(acc_val, 4, rounding),
             dirty_price_rounded=round_price(d_val, 4, rounding),
             curve_hash=curve.content_hash,
+            time_basis=time_basis,
         )
 
 

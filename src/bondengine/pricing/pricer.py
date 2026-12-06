@@ -12,7 +12,12 @@ from bondengine.domain.errors import BondEngineError, ErrorCode
 from bondengine.domain.schedule import BondSchedule
 from bondengine.domain.termsheet import BondTermSheet
 from bondengine.pricing.cashflows import CashFlowItem, CashFlowSchedule, build_cash_flows
-from bondengine.pricing.curve import ZeroCurve
+from bondengine.pricing.curve import (
+    CurveTimeBasis,
+    ZeroCurve,
+    validate_curve_settlement,
+    validate_curve_time_basis,
+)
 
 
 class Compounding(str, Enum):
@@ -92,6 +97,7 @@ class AuditCashFlow:
     time_in_years: float
     discount_factor: float
     present_value: float
+    time_basis: str | None = None
 
 
 @dataclass(frozen=True)
@@ -109,6 +115,7 @@ class PriceResult:
     compounding: str
     curve_hash: str | None
     audit_trail: tuple[AuditCashFlow, ...]
+    time_basis: str | None = None
 
 
 def validate_yield_for_compounding(y: float, frequency: int, compounding: Compounding) -> float:
@@ -279,16 +286,20 @@ def price_from_curve(
     rounding: RoundingMode = RoundingMode.HALF_UP,
     price_decimals: int = 4,
     discount_on_payment_date: bool = False,
+    allow_curve_date_mismatch: bool = False,
+    time_basis: CurveTimeBasis = "period_count",
 ) -> PriceResult:
     """Price a bond by discounting each cash flow against ``curve`` plus continuous ``spread`` (Z-spread).
 
-    Formula:
-        ``DF_i = curve.discount_factor(t_years_i) * exp(-spread * t_years_i)``
-        ``dirty_price = sum_i CF_i * DF_i``
-        ``clean_price = dirty_price - accrued_interest``
+    Conventions:
+    - Validates ``settlement_date == curve.as_of_date`` unless ``allow_curve_date_mismatch=True``.
+    - ``time_basis="period_count"`` (default): discounts using period-count year fractions.
+    - ``time_basis="act365f"``: discounts using ``max(0, (payment_date - curve.as_of_date).days / 365.0)``.
     """
     if isinstance(spread, bool) or not math.isfinite(spread):
         raise BondEngineError(ErrorCode.INVALID_YIELD, f"Spread must be finite, got {spread!r}.")
+    basis = validate_curve_time_basis(time_basis)
+    validate_curve_settlement(curve, settlement_date, allow_mismatch=allow_curve_date_mismatch)
     cf_sched = build_cash_flows(
         term_sheet,
         settlement_date,
@@ -309,13 +320,18 @@ def price_from_curve(
             compounding=Compounding.CONTINUOUS.value,
             curve_hash=curve.content_hash,
             audit_trail=(),
+            time_basis=basis,
         )
 
     audit_rows: list[AuditCashFlow] = []
     dirty_price = 0.0
     for item in cf_sched.items:
-        base_df = curve.discount_factor(item.time_in_years)
-        df = base_df * math.exp(-spread * item.time_in_years) if spread != 0.0 else base_df
+        if basis == "act365f":
+            t_curve = max(0.0, float((item.payment_date - curve.as_of_date).days) / 365.0)
+        else:
+            t_curve = item.time_in_years
+        base_df = curve.discount_factor(t_curve)
+        df = base_df * math.exp(-spread * t_curve) if spread != 0.0 else base_df
         pv = item.total_amount * df
         dirty_price += pv
         audit_rows.append(
@@ -332,9 +348,10 @@ def price_from_curve(
                 total_amount=item.total_amount,
                 is_stub=item.is_stub,
                 time_in_periods=item.time_in_periods,
-                time_in_years=item.time_in_years,
+                time_in_years=t_curve,
                 discount_factor=df,
                 present_value=pv,
+                time_basis=basis,
             )
         )
 
@@ -353,4 +370,5 @@ def price_from_curve(
         compounding=Compounding.CONTINUOUS.value,
         curve_hash=curve.content_hash,
         audit_trail=tuple(audit_rows),
+        time_basis=basis,
     )

@@ -11,9 +11,52 @@ from dataclasses import dataclass
 from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Iterable, Literal
 
 from bondengine.domain.errors import BondEngineError, ErrorCode
+
+CurveTimeBasis = Literal["period_count", "act365f"]
+
+
+def validate_curve_time_basis(value: str) -> CurveTimeBasis:
+    """Validate curve time basis without silent fallback."""
+    if not isinstance(value, str):
+        raise BondEngineError(
+            ErrorCode.INVALID_CURVE,
+            f"time_basis must be a string, got {type(value).__name__}.",
+            fix_hint="Use 'period_count' or 'act365f'.",
+        )
+    norm = value.strip().lower()
+    if norm == "period_count":
+        return "period_count"
+    if norm == "act365f":
+        return "act365f"
+    raise BondEngineError(
+        ErrorCode.INVALID_CURVE,
+        f"Unsupported curve time_basis: {value!r}.",
+        fix_hint="Use 'period_count' or 'act365f'.",
+    )
+
+
+def validate_curve_settlement(
+    curve: ZeroCurve,
+    settlement_date: date,
+    allow_mismatch: bool = False,
+) -> None:
+    """Reject settlement_date != curve.as_of_date unless allow_mismatch=True."""
+    if not allow_mismatch and settlement_date != curve.as_of_date:
+        raise BondEngineError(
+            ErrorCode.INVALID_CURVE,
+            (
+                f"settlement_date ({settlement_date.isoformat()}) does not match "
+                f"curve.as_of_date ({curve.as_of_date.isoformat()})."
+            ),
+            fix_hint="Align settlement_date with curve.as_of_date or pass allow_curve_date_mismatch=True.",
+            details={
+                "settlement_date": settlement_date.isoformat(),
+                "curve_as_of_date": curve.as_of_date.isoformat(),
+            },
+        )
 
 
 class CurveInterpolation(str, Enum):

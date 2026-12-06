@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import date
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -54,6 +54,8 @@ class PriceRequestSchema(BaseModel):
     price_decimals: int = Field(default=4, ge=0, le=10)
     include_risk: bool = True
     discount_on_payment_date: bool = False
+    allow_curve_date_mismatch: bool = False
+    time_basis: Literal["period_count", "act365f"] = "period_count"
 
 
 class YieldRequestSchema(BaseModel):
@@ -110,6 +112,8 @@ class ZSpreadRequestSchema(BaseModel):
     is_clean: bool = True
     curve: CurvePayloadSchema
     discount_on_payment_date: bool = False
+    allow_curve_date_mismatch: bool = False
+    time_basis: Literal["period_count", "act365f"] = "period_count"
 
 
 class BatchJsonRowSchema(BaseModel):
@@ -127,3 +131,5 @@ class BatchJsonRequestSchema(BaseModel):
     model_config = ConfigDict(extra="forbid")
     items: list[BatchJsonRowSchema] = Field(..., min_length=1, max_length=25_000)
     curve: CurvePayloadSchema | None = None
+    allow_curve_date_mismatch: bool = False
+    time_basis: Literal["period_count", "act365f"] = "period_count"

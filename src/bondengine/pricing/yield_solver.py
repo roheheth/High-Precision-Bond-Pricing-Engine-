@@ -11,7 +11,12 @@ from bondengine.domain.errors import BondEngineError, ErrorCode
 from bondengine.domain.schedule import BondSchedule
 from bondengine.domain.termsheet import BondTermSheet
 from bondengine.pricing.cashflows import CashFlowSchedule, build_cash_flows
-from bondengine.pricing.curve import ZeroCurve
+from bondengine.pricing.curve import (
+    CurveTimeBasis,
+    ZeroCurve,
+    validate_curve_settlement,
+    validate_curve_time_basis,
+)
 from bondengine.pricing.pricer import (
     Compounding,
     discount_factor_from_yield,
@@ -394,6 +399,8 @@ def z_spread(
     schedule: BondSchedule | None = None,
     tol: float = _SOLVER_TOL,
     discount_on_payment_date: bool = False,
+    allow_curve_date_mismatch: bool = False,
+    time_basis: CurveTimeBasis = "period_count",
 ) -> ZSpreadResult:
     """Solve constant continuous zero-spread ``z`` over ``curve`` matching target price.
 
@@ -405,6 +412,8 @@ def z_spread(
             ErrorCode.INVALID_PRICE,
             f"Target price must be a finite number, got {price!r}.",
         )
+    basis = validate_curve_time_basis(time_basis)
+    validate_curve_settlement(curve, settlement_date, allow_mismatch=allow_curve_date_mismatch)
     cf_sched = build_cash_flows(
         term_sheet,
         settlement_date,
@@ -424,13 +433,18 @@ def z_spread(
             f"Target dirty price ({target_dirty}) must be positive.",
         )
 
-    base_dfs = [curve.discount_factor(item.time_in_years) for item in cf_sched.items]
+    t_curves = [
+        max(0.0, float((item.payment_date - curve.as_of_date).days) / 365.0)
+        if basis == "act365f"
+        else item.time_in_years
+        for item in cf_sched.items
+    ]
+    base_dfs = [curve.discount_factor(t) for t in t_curves]
 
     def eval_and_deriv(z_val: float) -> tuple[float, float]:
         dirty = 0.0
         deriv = 0.0
-        for item, b_df in zip(cf_sched.items, base_dfs):
-            t = item.time_in_years
+        for item, t, b_df in zip(cf_sched.items, t_curves, base_dfs):
             pv = item.total_amount * b_df * math.exp(-z_val * t)
             dirty += pv
             deriv += -pv * t

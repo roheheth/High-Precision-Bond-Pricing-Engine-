@@ -9,7 +9,13 @@ from decimal import Decimal, localcontext
 from bondengine.domain.schedule import BondSchedule
 from bondengine.domain.termsheet import BondTermSheet
 from bondengine.pricing.cashflows import build_cash_flows
-from bondengine.pricing.curve import CurveInterpolation, ZeroCurve
+from bondengine.pricing.curve import (
+    CurveInterpolation,
+    CurveTimeBasis,
+    ZeroCurve,
+    validate_curve_settlement,
+    validate_curve_time_basis,
+)
 from bondengine.pricing.pricer import Compounding, parse_compounding, validate_yield_for_compounding
 
 
@@ -130,8 +136,12 @@ def decimal_price_from_curve(
     spread: float = 0.0,
     schedule: BondSchedule | None = None,
     discount_on_payment_date: bool = False,
+    allow_curve_date_mismatch: bool = False,
+    time_basis: CurveTimeBasis = "period_count",
 ) -> DecimalPriceResult:
     """Reference Decimal implementation (prec=50) of curve pricing with Z-spread."""
+    basis = validate_curve_time_basis(time_basis)
+    validate_curve_settlement(curve, settlement_date, allow_mismatch=allow_curve_date_mismatch)
     cf_sched = build_cash_flows(
         term_sheet,
         settlement_date,
@@ -154,7 +164,11 @@ def decimal_price_from_curve(
                 _dec(item.notional_start) * _dec(item.coupon_rate) * _dec(item.day_count_fraction)
                 + _dec(item.principal_amount)
             )
-            d_ty = _dec(item.time_in_years)
+            if basis == "act365f":
+                days = max(0, (item.payment_date - curve.as_of_date).days)
+                d_ty = Decimal(days) / Decimal(365)
+            else:
+                d_ty = _dec(item.time_in_years)
             df = _decimal_curve_df(curve, d_ty)
             if d_spread != 0:
                 df *= (-d_spread * d_ty).exp()

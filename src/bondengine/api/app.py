@@ -112,6 +112,7 @@ def _serialize_audit_trail(result: PriceResult) -> list[dict[str, Any]]:
             "is_stub": row.is_stub,
             "time_in_periods": row.time_in_periods,
             "time_in_years": row.time_in_years,
+            "time_basis": row.time_basis,
             "discount_factor": row.discount_factor,
             "present_value": row.present_value,
         }
@@ -169,6 +170,8 @@ async def post_price(req: PriceRequestSchema) -> dict[str, Any]:
             rounding=rounding,
             price_decimals=req.price_decimals,
             discount_on_payment_date=req.discount_on_payment_date,
+            allow_curve_date_mismatch=req.allow_curve_date_mismatch,
+            time_basis=req.time_basis,
         )
         risk_payload = None
         if req.include_risk and not (settle == ts.maturity_date):
@@ -208,6 +211,7 @@ async def post_price(req: PriceRequestSchema) -> dict[str, Any]:
             "dirty_price_rounded": res.dirty_price_rounded,
             "compounding": res.compounding,
             "curve_hash": res.curve_hash,
+            "time_basis": res.time_basis,
             "risk": risk_payload,
             "audit_trail": _serialize_audit_trail(res),
         }
@@ -512,6 +516,8 @@ async def post_zspread(req: ZSpreadRequestSchema) -> dict[str, Any]:
         curve,
         is_clean=req.is_clean,
         discount_on_payment_date=req.discount_on_payment_date,
+        allow_curve_date_mismatch=req.allow_curve_date_mismatch,
+        time_basis=req.time_basis,
     )
     return {
         "z_spread": res.z_spread,
@@ -528,10 +534,14 @@ async def post_batch(
     request: Request,
     file: UploadFile | None = File(default=None),
     curve_json: str | None = Form(default=None),
+    allow_curve_date_mismatch: bool = Form(default=False),
+    time_basis: str = Form(default="period_count"),
 ) -> dict[str, Any]:
     content_type = request.headers.get("content-type", "")
     curve: ZeroCurve | None = None
     batch_requests: list[BatchBondRequest] = []
+    allow_mismatch = allow_curve_date_mismatch
+    resolved_time_basis = time_basis
 
     if file is not None:
         raw_bytes = await file.read(_MAX_UPLOAD_BYTES + 1)
@@ -589,6 +599,8 @@ async def post_batch(
             ) from exc
         if payload.curve is not None:
             curve = _to_curve(payload.curve)
+        allow_mismatch = payload.allow_curve_date_mismatch
+        resolved_time_basis = payload.time_basis
         for idx, item in enumerate(payload.items):
             batch_requests.append(
                 BatchBondRequest(
@@ -608,7 +620,12 @@ async def post_batch(
             "Send either application/json or multipart/form-data with a CSV/NDJSON file.",
         )
 
-    res = run_batch(batch_requests, curve=curve)
+    res = run_batch(
+        batch_requests,
+        curve=curve,
+        allow_curve_date_mismatch=allow_mismatch,
+        time_basis=resolved_time_basis,
+    )
     return {
         "total_rows": res.total_rows,
         "succeeded": res.succeeded,
