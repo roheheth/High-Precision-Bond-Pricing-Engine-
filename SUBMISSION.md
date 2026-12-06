@@ -2,7 +2,7 @@
 **Candidate Name:** Rohith Elindram  
 **Institution & Roll Identifier:** Vellore Institute of Technology | 23BCT0100  
 **GitHub Repository Link:** https://github.com/roheheth/High-Precision-Bond-Pricing-Engine-  
-**Target Commit Hash:** `<fill in submission form after final git commit>`
+**Target Commit Hash:** `1c09ac58f708fcbaf6a951fe4392b1da8bbd5721` (tested parent commit; `submission-freeze` updates only this SHA line)
 
 ## 1. Problem Definition
 BondEngine is a deterministic, high-throughput fixed-income pricing, risk, and elasticity engine. Given an immutable bond term sheet, settlement date, and yield or zero curve, it computes unadjusted accrual schedules, adjusted payment dates, accrued interest, clean/dirty price, YTM, Z-spread, analytical risk metrics, a PV audit trail, and price-yield/demand elasticity.
