@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import date
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 
 class CurvePointSchema(BaseModel):
@@ -103,8 +103,8 @@ class DemandElasticityRequestSchema(BaseModel):
     model_config = ConfigDict(extra="forbid")
     prices: list[float] = Field(..., min_length=3, max_length=50_000)
     quantities: list[float] = Field(..., min_length=3, max_length=50_000)
-    seed: int = Field(default=42, ge=0, le=2**32 - 1)
-    n_bootstrap: int = Field(default=1000, ge=10, le=5000)
+    seed: StrictInt = Field(default=42, ge=0, le=2**32 - 1)
+    n_bootstrap: StrictInt = Field(default=1000, ge=10, le=5000)
     ci_level: float = Field(default=0.95, gt=0.0, lt=1.0)
     reference_price: float | None = Field(default=None, gt=0.0)
     bond: PriceYieldElasticityRequestSchema | None = None

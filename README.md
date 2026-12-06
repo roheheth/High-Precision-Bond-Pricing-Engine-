@@ -2,7 +2,7 @@
 
 Deterministic, high-throughput bond pricing, schedule generation, risk analytics, elasticity estimation, and batch valuation library with a FastAPI REST API, CLI, and zero-CDN trading-desk web UI.
 
-> **Determinism:** Canonical `output_hash` is identical across runs, thread counts and NumPy SIMD levels; raw float bits may differ at `~1e-16` (exposed optionally via `raw_hash`).
+> **Determinism:** Canonical `output_hash` (over 4-dp rounded prices and `1e-9` integer-quantized metrics) is identical across repeated runs on the same machine and verified identical on bundled data across Windows Python 3.11 and Linux Docker Python 3.12.8; raw `float64` bits (`raw_hash`) are bit-identical on the same machine/libraries and may differ at `~1e-16` across CPUs/SIMD levels.
 
 ## Architecture Flow
 
@@ -64,10 +64,13 @@ python -m bench.run_bench
 python -m uvicorn bondengine.api.app:app --host 0.0.0.0 --port 8000
 ```
 
-## Conventions
+## Conventions & Known Limits
 
-- **Yield discounting (`yield_time_basis`):** Defaults to `"period_count"` (Street / ICMA convention), accumulating coupon-period fractions from settlement and deriving `time_in_years = time_in_periods / frequency` for every day-count convention. Setting `yield_time_basis="day_count"` instead computes `time_in_years = year_fraction(settlement_date, accrual_end)` using the bond's day count (with `ACT/ACT ICMA` remaining period-count by definition) and `time_in_periods = time_in_years * frequency`, matching QuantLib `BondFunctions.cleanPrice(..., ql.Compounded, ...)` to `< 1e-8` (accrued interest matches QuantLib to `< 1e-10` under both bases).
-- **Curve & payment-date timing (`time_basis`, `discount_on_payment_date`):** Curve pricing validates `settlement_date == curve.as_of_date` by default (`allow_curve_date_mismatch=True` to override) and defaults to `time_basis="period_count"` (alternative `"act365f"` uses `(payment_date - curve.as_of_date) / 365`). Set `discount_on_payment_date=True` to discount on calendar-adjusted payment dates while keeping accrued interest and coupons on unadjusted accrual dates.
+- **Period-count discounting (default `yield_time_basis="period_count"`):** Yield pricing measures discounting time in coupon periods accumulated from settlement (so coupon dates spaced `1/frequency` price at par `= 100` for level-DCF conventions `30/360 US`, `30E/360`, and `ACT/ACT ICMA`), whereas accrued interest and coupon amounts always use the bond's day-count fraction on unadjusted accrual dates. Pass `yield_time_basis="day_count"` to discount using `year_fraction(settlement_date, accrual_end)` (with `ACT/ACT ICMA` staying period-count by definition), matching QuantLib `BondFunctions.cleanPrice(..., ql.Compounded, ...)` to `< 1e-8` (accrued `< 1e-10`).
+- **Cosmetic default payment-date adjustment (`discount_on_payment_date=False`):** By default, business-day and holiday adjustments shift only the displayed `payment_date`; cash-flow amounts, accrued interest, and discount times remain on unadjusted accrual dates. Pass `discount_on_payment_date=True` to discount on shifted payment dates (accrued interest and coupons stay unadjusted).
+- **Static zero curves (`as_of_date` & `time_basis`):** Every `ZeroCurve` is a static curve snapshot anchored to its `as_of_date` (the sample `data/curve_2026-12-03.csv` is anchored to `2026-12-03`). `price_from_curve` and `z_spread` reject `settlement_date != curve.as_of_date` with a typed error unless `allow_curve_date_mismatch=True` is supplied. Default curve `time_basis="period_count"` (alternative `"act365f"`).
+- **Amortization & solver precision limits:** `amortization_schedule` values denote cash principal paid (summing to `face * redemption_percent / 100`); remaining par notional drops by `cash / (redemption_percent / 100)`. Yield/Z-spread solvers use relative price tolerance `1e-15 + 0.1 * tol * max(|target_dirty|, |notional|)`.
+- **Synthetic elasticity & input bounds:** `data/demand_history.csv` (`n=120`) is synthetic; `log_log_ols` demand elasticity is associational (no IV/cost shifters), sets `regime="inconclusive"` when bootstrap CIs straddle `-1.0` or `0.0`, warns `low_confidence` for `n < 30`, and enforces strict integer bounds on seeds (`0 <= seed < 2^32`) and bootstrap matrix size (`n <= 50,000`, `n_bootstrap <= 5,000`, `n * n_bootstrap <= 50,000,000`).
 
 ## REST API Endpoints
 
@@ -79,7 +82,7 @@ python -m uvicorn bondengine.api.app:app --host 0.0.0.0 --port 8000
 | `POST /schedule` | Unadjusted accrual periods, adjusted payment dates, stub metadata |
 | `POST /risk` | Analytical duration, convexity, DV01 + bump-and-reprice check |
 | `POST /elasticity/price-yield` | Price-yield elasticity & `-300..+300 bp` shock curve |
-| `POST /elasticity/demand` | Log-log OLS demand fit, bootstrap CI, revenue-maximizing band |
+| `POST /elasticity/demand` | Log-log OLS demand fit, CI-inferred regime, anchored revenue-formula band |
 | `POST /zspread` | Solve continuous Z-spread over a zero curve |
 | `POST /batch` | Vectorized JSON or CSV/NDJSON batch valuation with row isolation |
 | `GET /verify` | Execute all 13 PRD invariant checks and return empirical proof |

@@ -73,20 +73,41 @@ def test_7a_curve_json_rejects_file_paths_and_handles_from_json_file(tmp_path) -
 
 @pytest.mark.api
 def test_7b_seed_bounds_rejected_with_422() -> None:
+    from bondengine.cli.main import main as cli_main
+
     client = TestClient(app)
     assert client.get("/verify?seed=-5").status_code == 422
     assert client.get("/verify?seed=4294967296").status_code == 422
+    assert client.get("/verify?seed=true").status_code == 422
+    assert client.get("/verify?seed=42.0").status_code == 422
+    assert client.get("/verify?seed=42.5").status_code == 422
+    assert client.get("/verify?seed=abc").status_code == 422
+    assert client.get("/verify?seed=").status_code == 422
     assert client.get("/samples/demand?seed=-1").status_code == 422
+    assert client.get("/samples/demand?seed=true").status_code == 422
+    assert client.get("/samples/demand?seed=42.0").status_code == 422
+    assert client.get("/samples/demand?seed=").status_code == 422
 
-    r_dem = client.post(
-        "/elasticity/demand",
-        json={
-            "prices": [95.0, 97.0, 99.0],
-            "quantities": [1200.0, 1140.0, 1085.0],
-            "seed": -5,
-        },
-    )
-    assert r_dem.status_code == 422
+    base_dem = {
+        "prices": [95.0, 97.0, 99.0],
+        "quantities": [1200.0, 1140.0, 1085.0],
+    }
+    # Reject negative, huge (>= 2**32), bool, float, string, null on JSON seed
+    for bad_seed in (-5, 4294967296, True, False, 42.0, 42.5, "42", None):
+        r_dem = client.post("/elasticity/demand", json={**base_dem, "seed": bad_seed})
+        assert r_dem.status_code == 422, f"Expected 422 for seed={bad_seed!r}, got {r_dem.status_code}"
+
+    # Valid boundary seeds (0 and 2**32 - 1) succeed
+    for ok_seed in (0, 4294967295):
+        r_ok = client.post("/elasticity/demand", json={**base_dem, "seed": ok_seed, "n_bootstrap": 20})
+        assert r_ok.status_code == 200
+        assert r_ok.json()["seed"] == ok_seed
+
+    # CLI verify --seed must reject out-of-range, bool, float, or non-integer cleanly
+    for bad_cli_seed in ("-1", "4294967296", "42.0", "true", "abc"):
+        with pytest.raises(SystemExit) as exc:
+            cli_main(["verify", "--seed", bad_cli_seed])
+        assert exc.value.code == 2
 
 
 @pytest.mark.unit
@@ -101,6 +122,13 @@ def test_7c_bootstrap_matrix_cap_422_and_chunked_rss_under_300mb() -> None:
         },
     )
     assert r_big.status_code == 422
+
+    # n_bootstrap single-parameter cap (> 5000) and strict integer checks
+    small_payload = {"prices": [95.0, 97.0, 99.0], "quantities": [1200.0, 1140.0, 1085.0]}
+    for bad_nb in (9, 5001, True, 100.5, "100"):
+        assert client.post("/elasticity/demand", json={**small_payload, "n_bootstrap": bad_nb}).status_code == 422
+    for ok_nb in (10, 5000):
+        assert client.post("/elasticity/demand", json={**small_payload, "n_bootstrap": ok_nb}).status_code == 200
 
     # Subprocess peak-RSS check on 10,000 observations x 1,000 bootstraps
     script = (
@@ -245,6 +273,8 @@ def test_7e_csp_nosniff_and_xss_escaping() -> None:
     assert "escapeHtml(errText)" in js_text
     assert "escapeHtml(data.name)" in js_text
     assert "escapeHtml(inv.name)" in js_text
+    assert 'global-error-msg").textContent' in js_text
+    assert 'global-error-hint").textContent' in js_text
     # Audit every innerHTML assignment block in app.js
     in_html_block = False
     for line_no, line in enumerate(js_text.splitlines(), 1):

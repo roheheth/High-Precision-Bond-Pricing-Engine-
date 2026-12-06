@@ -117,6 +117,36 @@ def strict_date(value: Any, field_name: str) -> date:
 _strict_date = strict_date
 
 
+def parse_strict_seed(value: Any, *, field_name: str = "seed", allow_str: bool = False) -> int:
+    """Strictly parse RNG seed as integer in [0, 2^32 - 1], rejecting bool/float/malformed values."""
+    if isinstance(value, bool):
+        raise BondEngineError(
+            ErrorCode.INVALID_INPUT,
+            f"{field_name} must be an integer in [0, 4294967295], not boolean.",
+        )
+    if isinstance(value, int):
+        parsed = value
+    elif allow_str and isinstance(value, str):
+        text = value.strip()
+        if not text or not (text.isdigit() or (text[0] in ("+", "-") and text[1:].isdigit())):
+            raise BondEngineError(
+                ErrorCode.INVALID_INPUT,
+                f"{field_name} must be an integer in [0, 4294967295], got {value!r}.",
+            )
+        parsed = int(text)
+    else:
+        raise BondEngineError(
+            ErrorCode.INVALID_INPUT,
+            f"{field_name} must be an integer in [0, 4294967295], got {type(value).__name__}.",
+        )
+    if parsed < 0 or parsed > (2**32 - 1):
+        raise BondEngineError(
+            ErrorCode.INVALID_INPUT,
+            f"{field_name} must be in [0, 4294967295], got {parsed}.",
+        )
+    return parsed
+
+
 def _strict_finite_float(value: Any, field_name: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise BondEngineError(

@@ -16,7 +16,7 @@ from bondengine.domain.calendar import BusinessDayConvention, HolidayCalendar
 from bondengine.domain.daycount import DayCountConvention, year_fraction
 from bondengine.domain.errors import ErrorCode
 from bondengine.domain.schedule import generate_schedule
-from bondengine.domain.termsheet import AmortizationStep, BondTermSheet, Frequency, StepUpCoupon
+from bondengine.domain.termsheet import AmortizationStep, BondTermSheet, Frequency, StepUpCoupon, parse_strict_seed
 from bondengine.oracle.decimal_pricer import decimal_price_from_yield
 from bondengine.pricing.cashflows import build_cash_flows
 from bondengine.pricing.curve import CurveInterpolation, ZeroCurve
@@ -229,6 +229,7 @@ def _make_probe_bonds(n: int = 30, seed: int = 101) -> list[tuple[BondTermSheet,
 
 def run_invariant_suite(seed: int = 101) -> dict[str, object]:
     """Execute deterministic empirical checks covering all 13 PRD invariants."""
+    seed = parse_strict_seed(seed)
     t_suite_start = time.perf_counter()
     probes = _make_probe_bonds(n=30, seed=seed)
     checks: list[InvariantCheckResult] = []

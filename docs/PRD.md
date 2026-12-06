@@ -41,11 +41,11 @@
 
 **FR-7 Price sensitivity and elasticity.**
 - (a) Price-yield elasticity: `epsilon = (dP/dy)(y/P) = -ModifiedDuration x y`. Report alongside duration/convexity curve.
-- (b) Demand elasticity: from historical (price, quantity) order/RFQ data fit `log Q = a + epsilon log P` by OLS, with bootstrap confidence interval for epsilon and R-squared. Provide a suggested price band that maximizes expected revenue when `|epsilon|` is greater than or less than 1. State assumptions clearly (synthetic data in the sample set; seeded).
+- (b) Demand elasticity: from historical (price, quantity) order/RFQ data fit `log Q = a + epsilon log P` by OLS, with bootstrap confidence interval for epsilon and R-squared. Derive regime from the bootstrap CI (`inconclusive` if CI straddles -1 or 0) and compute a `1 + epsilon` revenue-based price band anchored to an engine reference price (or illustrative sample median). State assumptions/limitations clearly (synthetic data in the sample set; seeded).
 
 **FR-8 Batch engine.** Accept CSV or NDJSON of bonds, return results in the SAME order. Vectorized with NumPy; no Python per-cash-flow loops in the hot path. Report bonds per second.
 
-**FR-9 Determinism.** No dependency on wall clock, locale, hash ordering or thread timing. Canonical output hash is identical across runs, thread counts and NumPy SIMD levels; raw float bits may differ at ~1e-16. Explicit as-of/settlement date always required. Seeded RNG only.
+**FR-9 Determinism.** No dependency on wall clock, locale, hash ordering or thread timing. Canonical `output_hash` (over 4-dp rounded prices and `1e-9` integer-quantized metrics) is identical across repeated runs on the same platform and verified identical across Windows Python 3.11 and Linux Docker Python 3.12.8; raw IEEE-754 bits (`raw_hash`) are bit-identical on the same machine/libraries and may differ at `~1e-16` across CPUs/SIMD builds. Explicit as-of/settlement date required. Seeded RNG only.
 
 **FR-10 Explainability.** Every price response includes the audit trail: each cash-flow date, amount, year fraction, discount factor and PV.
 
@@ -53,7 +53,7 @@
 
 ## 5. Non-functional requirements
 
-- **Performance targets (measure, then report real numbers):** single bond price core under 1 ms p99; batch of 100,000 bonds under 10 seconds on a laptop; report p50/p95/p99 and bonds/sec with machine specs.
+- **Performance targets (measure, then report real numbers):** single bond price core target `< 1 ms` p99 (`0.9804 ms` measured in `bench/results.md`); batch of 100,000 bonds measured `26.4227 s` in Linux Docker (`3,784.6/s`) after unifying batch schedule extraction with `generate_schedule`; report p50/p95/p99 and bonds/sec with machine specs.
 - **Numerical policy:** internal float64 with fixed evaluation order. A slow Decimal-based reference implementation acts as an oracle; production results must match it within 1e-9 on price. Quoted prices rounded to 4 decimals (rounding mode configurable, default `ROUND_HALF_UP` as in market convention).
 - **Reproducibility:** pinned requirements with hashes, pinned base image, `make run` completes in under 3 minutes including build.
 - **Security hygiene:** input size limits, no eval, schema validation.
@@ -86,7 +86,7 @@ yubi-challenge-bond-engine/
 **Stack:** Python 3.12, NumPy, FastAPI + Uvicorn, Pydantic v2, pytest, Hypothesis, Docker. Static HTML/JS UI served by FastAPI so one container runs everything. Chart library vendored locally (no CDN at runtime).
 
 **Key design decisions and rationale:**
-- `float64` + `Decimal` oracle instead of `Decimal` everywhere: roughly 50x faster, and parity is proven by tests.
+- `float64` + `Decimal` oracle instead of `Decimal` everywhere: measured `2.58x` median speedup (scalar, range `2.26x–2.98x`) and `2.91x` median speedup (vectorized `run_batch`, range `2.35x–3.14x`) on 200 diverse bonds in Linux Docker (`bench/run_bench.py`), and parity is proven by tests (earlier unmeasured `~50x` estimate revised because Python date stepping dominates per-bond time).
 - Vectorized batch path plus a clear scalar path sharing the same math: scalar for explainability, vector for throughput, tests assert they agree.
 - Day-count and schedule logic pure and side-effect free: easy to test and cache.
 - Single FastAPI service with static UI: one command, no node build step to break.
@@ -95,14 +95,14 @@ yubi-challenge-bond-engine/
 
 1. Round trip: `yield(price(y)) = y` within 1e-10 across random bonds.
 2. Price strictly decreases as yield rises (positive coupons).
-3. Par: when yield equals coupon on a coupon date (periodic compounding at coupon frequency), clean price = 100.
+3. Par: when yield equals coupon on a coupon date (periodic compounding at coupon frequency, unadjusted accrual, 100% redemption, no stubs or step-ups), clean price = 100 under level-DCF conventions (`30/360 US`, `30E/360`, `ACT/ACT ICMA`) and non-leap annual `ACT/365F`; actual-day conventions vary with period day counts and are verified against the independent `Decimal` oracle.
 4. Dirty = clean + accrued; accrued is in `[0, coupon amount)` and equals 0 on a coupon date.
 5. Zero-coupon price = face x discount factor.
 6. Zero yield: price = sum of undiscounted cash flows.
 7. Analytic duration/convexity match bump-and-reprice within tolerance.
 8. Sum of principal cash flows = face (amortizing too).
 9. Scalar and vector paths agree to 1e-12; float engine matches Decimal oracle within 1e-9.
-10. Determinism: same input twice, plus across thread counts, gives identical bytes.
+10. Determinism: same input across repeated runs produces identical canonical quantized `output_hash` (`4-dp` prices + `1e-9` metrics); raw float64 bits (`raw_hash`) are bit-identical on the same machine/libraries and may differ at `~1e-16` across platforms.
 11. Batch preserves order and isolates bad rows.
 12. Curve pricing with a flat curve equals yield pricing at the equivalent rate.
 13. Day-count golden vectors (ISDA/ICMA published examples), Feb 29, month-end, 30/360 edge dates.

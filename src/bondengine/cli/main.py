@@ -20,7 +20,7 @@ from bondengine.batch.io import (
     write_batch_ndjson,
 )
 from bondengine.domain.errors import BondEngineError
-from bondengine.domain.termsheet import BondTermSheet, strict_date
+from bondengine.domain.termsheet import BondTermSheet, parse_strict_seed, strict_date
 from bondengine.pricing.curve import ZeroCurve
 from bondengine.pricing.pricer import price_from_yield
 from bondengine.pricing.yield_solver import yield_from_price
@@ -115,8 +115,17 @@ def _cmd_batch(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cli_seed(raw: str) -> int:
+    """Strictly parse CLI --seed integer in [0, 2^32 - 1]."""
+    try:
+        return parse_strict_seed(raw, allow_str=True)
+    except BondEngineError as exc:
+        raise argparse.ArgumentTypeError(exc.message) from exc
+
+
 def _cmd_verify(args: argparse.Namespace) -> int:
-    report = run_invariant_suite(seed=args.seed)
+    seed = parse_strict_seed(args.seed)
+    report = run_invariant_suite(seed=seed)
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
     else:
@@ -227,7 +236,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_batch.add_argument("--curve", default=None)
 
     p_verify = sub.add_parser("verify", help="Run all 13 PRD invariant checks")
-    p_verify.add_argument("--seed", type=int, default=101)
+    p_verify.add_argument("--seed", type=_cli_seed, default=101)
     p_verify.add_argument("--json", action="store_true")
 
     p_bench = sub.add_parser("bench", help="Run performance benchmarks")

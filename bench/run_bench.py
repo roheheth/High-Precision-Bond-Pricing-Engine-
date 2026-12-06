@@ -6,6 +6,7 @@ import argparse
 import ctypes
 import os
 import platform
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -22,6 +23,7 @@ if str(_SRC) not in sys.path:
 from bondengine.batch.engine import run_batch
 from bondengine.batch.io import generate_sample_bonds
 from bondengine.domain.termsheet import BondTermSheet
+from bondengine.oracle.decimal_pricer import decimal_price_from_yield
 from bondengine.pricing.pricer import price_from_yield
 from bondengine.pricing.yield_solver import yield_from_price
 
@@ -159,6 +161,47 @@ def run_benchmarks(quick: bool = False, write_report: bool = True) -> dict[str, 
             }
         )
 
+    # 4. float64 (scalar & vectorized) vs 50-digit Decimal oracle speedup (warm-up + repeated trials)
+    ora_n = 200
+    ora_repeats = 5 if not quick else 3
+    ora_reqs = generate_sample_bonds(ora_n, seed=12345)
+    # Warm-up
+    price_from_yield(ora_reqs[0].term_sheet, ora_reqs[0].settlement_date, ora_reqs[0].yield_value)  # type: ignore[arg-type]
+    decimal_price_from_yield(ora_reqs[0].term_sheet, ora_reqs[0].settlement_date, ora_reqs[0].yield_value)  # type: ignore[arg-type]
+    run_batch(ora_reqs[:20])
+
+    sc_vs_dec: list[float] = []
+    vec_vs_dec: list[float] = []
+    ora_secs: list[float] = []
+    for _ in range(ora_repeats):
+        t0 = time.perf_counter()
+        for req in ora_reqs:
+            price_from_yield(req.term_sheet, req.settlement_date, req.yield_value)  # type: ignore[arg-type]
+        ts = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        run_batch(ora_reqs)
+        tv = time.perf_counter() - t0
+        t0 = time.perf_counter()
+        for req in ora_reqs:
+            decimal_price_from_yield(req.term_sheet, req.settlement_date, req.yield_value)  # type: ignore[arg-type]
+        td = time.perf_counter() - t0
+        ora_secs.append(td)
+        sc_vs_dec.append(td / ts if ts > 0 else 0.0)
+        vec_vs_dec.append(td / tv if tv > 0 else 0.0)
+
+    oracle_cmp = {
+        "n_bonds": ora_n,
+        "repeats": ora_repeats,
+        "seed": 12345,
+        "decimal_median_s": statistics.median(ora_secs),
+        "scalar_speedup_median": statistics.median(sc_vs_dec),
+        "scalar_speedup_min": min(sc_vs_dec),
+        "scalar_speedup_max": max(sc_vs_dec),
+        "vector_speedup_median": statistics.median(vec_vs_dec),
+        "vector_speedup_min": min(vec_vs_dec),
+        "vector_speedup_max": max(vec_vs_dec),
+    }
+
     report = {
         "mode": "quick" if quick else "full",
         "environment": env,
@@ -169,6 +212,7 @@ def run_benchmarks(quick: bool = False, write_report: bool = True) -> dict[str, 
         "vector_1k_seconds": batch_1k.elapsed_seconds,
         "vector_vs_scalar_speedup": speedup_1k,
         "batch_scaling": batch_rows,
+        "oracle_comparison": oracle_cmp,
     }
 
     if write_report and not quick:
@@ -219,8 +263,13 @@ def _write_markdown_report(report: dict[str, Any], out_path: Path) -> None:
             f"{row['bonds_per_second']:,.1f} | `{row['output_hash'][:12]}` |"
         )
 
+    oc = report["oracle_comparison"]
     lines.extend(
         [
+            "",
+            f"## float64 Engine vs 50-Digit Decimal Oracle ({oc['n_bonds']} diverse bonds, seed={oc['seed']}, {oc['repeats']} repeats + warm-up)",
+            f"- **Scalar `float64` vs `Decimal` oracle:** `{oc['scalar_speedup_median']:.2f}x` median (range `{oc['scalar_speedup_min']:.2f}x–{oc['scalar_speedup_max']:.2f}x`)",
+            f"- **Vectorized `run_batch` vs `Decimal` oracle:** `{oc['vector_speedup_median']:.2f}x` median (range `{oc['vector_speedup_min']:.2f}x–{oc['vector_speedup_max']:.2f}x`)",
             "",
             "## 10x Scale (1,000,000 Bonds) Bottleneck Analysis & Remediation",
             "1. **Python schedule/date loop overhead:** Per-bond date stepping and `daycount` dispatch dominate ~75% of wall time at 100k–1M scale; **Remediation:** cache schedules by canonical term-sheet hash (already active in `run_batch`) and vectorize date math or compile hot schedule extraction in Numba / Rust (PyO3).",
@@ -246,6 +295,8 @@ def main() -> int:
     print(f"Single price latency: p50={sp['p50_ms']:.4f}ms p95={sp['p95_ms']:.4f}ms p99={sp['p99_ms']:.4f}ms")
     print(f"Single yield latency: p50={sy['p50_ms']:.4f}ms p95={sy['p95_ms']:.4f}ms p99={sy['p99_ms']:.4f}ms")
     print(f"Vector vs Scalar speedup (1k): {rep['vector_vs_scalar_speedup']:.2f}x")
+    oc = rep["oracle_comparison"]
+    print(f"float64 vs Decimal oracle ({oc['n_bonds']} bonds, median of {oc['repeats']}): scalar {oc['scalar_speedup_median']:.2f}x [{oc['scalar_speedup_min']:.2f}x..{oc['scalar_speedup_max']:.2f}x], vector {oc['vector_speedup_median']:.2f}x [{oc['vector_speedup_min']:.2f}x..{oc['vector_speedup_max']:.2f}x]")
     for row in rep["batch_scaling"]:
         print(f"Batch {row['n_bonds']:,}: {row['elapsed_seconds']:.4f}s ({row['bonds_per_second']:,.1f} bonds/sec)")
     return 0

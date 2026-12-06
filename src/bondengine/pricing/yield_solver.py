@@ -363,7 +363,7 @@ def yield_from_price(
         y_next = y - step
         if y_next <= domain_min + 1e-9 or y_next > 1e4 or not math.isfinite(y_next):
             break
-        # If step overshoots an existing bracket, fall back to Brent for guaranteed convergence.
+        # If step overshoots an existing bracket, fall back to Brent within the established sign-changing bracket.
         if bracket_lo is not None and y_next < bracket_lo:
             break
         if bracket_hi is not None and y_next > bracket_hi:

@@ -10,7 +10,7 @@ import threading
 from dataclasses import asdict
 from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import numpy as np
 from fastapi import FastAPI, File, Form, Query, Request, UploadFile
@@ -18,7 +18,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import ValidationError
+from pydantic import BeforeValidator, ValidationError
 
 from bondengine import __version__
 from bondengine.api.schemas import (
@@ -43,7 +43,7 @@ from bondengine.batch.io import (
 )
 from bondengine.domain.errors import BondEngineError, ErrorCode
 from bondengine.domain.schedule import generate_schedule
-from bondengine.domain.termsheet import BondTermSheet, parse_term_sheet, strict_date
+from bondengine.domain.termsheet import BondTermSheet, parse_strict_seed, parse_term_sheet, strict_date
 from bondengine.elasticity.demand_fit import fit_demand_elasticity
 from bondengine.elasticity.price_yield import compute_price_yield_elasticity
 from bondengine.pricing.curve import CurveInterpolation, ZeroCurve
@@ -729,8 +729,25 @@ async def post_batch(
     }
 
 
+def _validate_query_seed(value: Any) -> int:
+    """Strictly parse query-string seed as integer in [0, 2^32 - 1] inside FastAPI validation."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        if 0 <= value <= 2**32 - 1:
+            return value
+        raise ValueError("seed must be in [0, 4294967295].")
+    if isinstance(value, str):
+        try:
+            return parse_strict_seed(value, allow_str=True)
+        except BondEngineError as exc:
+            raise ValueError(exc.message) from exc
+    raise ValueError("seed must be an integer in [0, 4294967295].")
+
+
+StrictSeedQuery = Annotated[int, BeforeValidator(_validate_query_seed), Query(ge=0, le=2**32 - 1)]
+
+
 @app.get("/verify")
-def get_verify(seed: int = Query(default=101, ge=0, le=2**32 - 1)) -> Any:
+def get_verify(seed: StrictSeedQuery = 101) -> Any:
     if not _HEAVY_ENDPOINT_SEM.acquire(blocking=False):
         return _busy_response()
     try:
@@ -763,7 +780,7 @@ def get_sample_curve(interpolation: str = "linear_zero") -> dict[str, Any]:
 
 
 @app.get("/samples/demand")
-def get_sample_demand(seed: int = Query(default=42, ge=0, le=2**32 - 1)) -> dict[str, Any]:
+def get_sample_demand(seed: StrictSeedQuery = 42) -> dict[str, Any]:
     demand_path = _DATA_DIR / "demand_history.csv"
     prices: list[float] = []
     quantities: list[float] = []
