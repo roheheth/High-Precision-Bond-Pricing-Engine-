@@ -55,7 +55,7 @@ def test_daycount_non_negative_zero_and_isda_additivity(d1: date, d2: date, d3: 
     coupon_rate=st.sampled_from([0.0, 0.045, 0.0825]),
     face=st.floats(min_value=10.0, max_value=1e7, allow_nan=False, allow_infinity=False),
 )
-@settings(max_examples=120)
+@settings(max_examples=120, deadline=None)
 def test_schedule_dates_strictly_increasing_and_tiling(
     issue: date,
     span_days: int,

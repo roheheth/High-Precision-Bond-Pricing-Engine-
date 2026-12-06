@@ -656,9 +656,23 @@ async def post_batch(
                         continue
                     try:
                         batch_requests.append(_row_dict_to_request(idx, json.loads(s)))
+                    except BondEngineError as exc:
+                        batch_requests.append(
+                            BatchBondRequest(
+                                row_index=idx,
+                                term_sheet={"identifier": f"ROW-{idx}"},
+                                settlement_date="",
+                                pre_error=exc.to_dict(),
+                            )
+                        )
                     except Exception as exc:
                         batch_requests.append(
-                            BatchBondRequest(row_index=idx, term_sheet={"identifier": f"ROW-{idx}", "_err": str(exc)}, settlement_date="")
+                            BatchBondRequest(
+                                row_index=idx,
+                                term_sheet={"identifier": f"ROW-{idx}"},
+                                settlement_date="",
+                                pre_error=BondEngineError(ErrorCode.INVALID_INPUT, str(exc)).to_dict(),
+                            )
                         )
             else:
                 reader = csv.DictReader(upload_text.splitlines())
@@ -669,7 +683,12 @@ async def post_batch(
                         batch_requests.append(_row_dict_to_request(idx, row))
                     except BondEngineError as exc:
                         batch_requests.append(
-                            BatchBondRequest(row_index=idx, term_sheet={"identifier": str(row.get("identifier", f"ROW-{idx}")), "_err": exc.message}, settlement_date="")
+                            BatchBondRequest(
+                                row_index=idx,
+                                term_sheet={"identifier": str(row.get("identifier", f"ROW-{idx}"))},
+                                settlement_date=str(row.get("settlement_date", "")),
+                                pre_error=exc.to_dict(),
+                            )
                         )
         elif json_items is not None:
             for idx, item in enumerate(json_items):

@@ -16,7 +16,7 @@ from bondengine.domain.calendar import BusinessDayConvention, HolidayCalendar
 from bondengine.domain.daycount import DayCountConvention, year_fraction
 from bondengine.domain.errors import ErrorCode
 from bondengine.domain.schedule import generate_schedule
-from bondengine.domain.termsheet import BondTermSheet, Frequency
+from bondengine.domain.termsheet import AmortizationStep, BondTermSheet, Frequency, StepUpCoupon
 from bondengine.oracle.decimal_pricer import decimal_price_from_yield
 from bondengine.pricing.cashflows import build_cash_flows
 from bondengine.pricing.curve import CurveInterpolation, ZeroCurve
@@ -61,6 +61,75 @@ def _make_probe_bonds(n: int = 30, seed: int = 101) -> list[tuple[BondTermSheet,
             maturity_date=maturity,
         )
         out.append((ts, settle, ytm))
+
+    # Append structural archetype probes: ICMA stubbed EOM, step-up with holidays, amortizing, zero-coupon
+    out.extend(
+        [
+            (
+                BondTermSheet(
+                    identifier="VRF-STUB-ICMA-EOM",
+                    face_value=100.0,
+                    coupon_rate=0.075,
+                    frequency=Frequency.SEMI_ANNUAL,
+                    day_count=DayCountConvention.ACT_ACT_ICMA,
+                    issue_date=date(2025, 11, 1),
+                    first_coupon_date=date(2026, 6, 30),
+                    last_regular_date=date(2029, 12, 31),
+                    maturity_date=date(2030, 3, 15),
+                    end_of_month=True,
+                ),
+                date(2026, 12, 3),
+                0.081,
+            ),
+            (
+                BondTermSheet(
+                    identifier="VRF-STEPUP-HOL",
+                    face_value=100.0,
+                    coupon_rate=0.065,
+                    frequency=Frequency.QUARTERLY,
+                    day_count=DayCountConvention.THIRTY_360_US,
+                    issue_date=date(2025, 1, 15),
+                    maturity_date=date(2029, 1, 15),
+                    business_day_convention=BusinessDayConvention.FOLLOWING,
+                    holiday_calendar=HolidayCalendar.from_dates([date(2027, 1, 15), date(2028, 7, 15)]),
+                    step_up_schedule=(StepUpCoupon(effective_date=date(2027, 1, 15), coupon_rate=0.085),),
+                ),
+                date(2026, 12, 3),
+                0.078,
+            ),
+            (
+                BondTermSheet(
+                    identifier="VRF-AMORT",
+                    face_value=1000.0,
+                    coupon_rate=0.075,
+                    frequency=Frequency.ANNUAL,
+                    day_count=DayCountConvention.ACT_ACT_ISDA,
+                    issue_date=date(2025, 6, 15),
+                    maturity_date=date(2028, 6, 15),
+                    amortization_schedule=(
+                        AmortizationStep(payment_date=date(2026, 6, 15), principal_amount=300.0),
+                        AmortizationStep(payment_date=date(2027, 6, 15), principal_amount=300.0),
+                        AmortizationStep(payment_date=date(2028, 6, 15), principal_amount=400.0),
+                    ),
+                ),
+                date(2026, 12, 3),
+                0.082,
+            ),
+            (
+                BondTermSheet(
+                    identifier="VRF-ZERO",
+                    face_value=100.0,
+                    coupon_rate=0.0,
+                    frequency=Frequency.ANNUAL,
+                    day_count=DayCountConvention.ACT_365F,
+                    issue_date=date(2025, 1, 15),
+                    maturity_date=date(2030, 1, 15),
+                ),
+                date(2026, 12, 3),
+                0.069,
+            ),
+        ]
+    )
     return out
 
 
@@ -269,7 +338,7 @@ def run_invariant_suite(seed: int = 101) -> dict[str, object]:
 
     _run_check(1, "Round-trip yield(price(y)) == y (< 1e-10)", inv1)
     _run_check(2, "Price strictly decreases as yield rises", inv2)
-    _run_check(3, "Par bond on coupon date (clean = 100)", inv3)
+    _run_check(3, "Par bond on coupon date (30/360 US, 30E/360, ACT/ACT ICMA -> clean = 100)", inv3)
     _run_check(4, "Dirty = clean + accrued & 0 on coupon date", inv4)
     _run_check(5, "Zero-coupon price = face * discount factor", inv5)
     _run_check(6, "Zero yield = sum of undiscounted cash flows", inv6)

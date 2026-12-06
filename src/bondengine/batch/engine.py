@@ -71,6 +71,7 @@ class BatchBondRequest:
     rounding: RoundingMode = RoundingMode.HALF_UP
     discount_on_payment_date: bool = False
     yield_time_basis: YieldTimeBasis | str = "period_count"
+    pre_error: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -340,7 +341,8 @@ def _vectorized_newton_yields(
         dirty = np.add.reduceat(pvs, row_starts)
         err = dirty - target_dirty
 
-        newly_conv = (~converged) & np.isfinite(err) & (np.abs(err) <= tol)
+        eff_tol = tol * np.maximum(1.0, target_dirty)
+        newly_conv = (~converged) & np.isfinite(err) & (np.abs(err) <= eff_tol)
         converged |= newly_conv
         iters[newly_conv] = it
         if np.all(converged):
@@ -471,7 +473,8 @@ def _extract_bond_cf_arrays(
             boundaries = sorted(set(boundaries))
 
     remaining_notional = ts.face_value
-    bullet_principal = ts.face_value * (ts.redemption_percent / 100.0)
+    redemption_factor = ts.redemption_percent / 100.0
+    bullet_principal = ts.face_value * redemption_factor
     first_cpn = ts.first_coupon_date
     last_reg = ts.last_regular_date
     has_step_up = ts.step_up_schedule is not None
@@ -489,7 +492,7 @@ def _extract_bond_cf_arrays(
         principal_pay = amort_map.get(p_end, 0.0) if amort_map else (bullet_principal if p_end == maturity else 0.0)
 
         if p_end <= settle:
-            remaining_notional = max(0.0, remaining_notional - principal_pay)
+            remaining_notional = max(0.0, remaining_notional - principal_pay / redemption_factor)
             continue
 
         if not has_off_grid_amort:
@@ -618,7 +621,7 @@ def _extract_bond_cf_arrays(
             t_yr = max(0.0, (pay_date - curve_as_of_date).days / 365.0)
         t_periods_list.append(t_per)
         t_years_list.append(t_yr)
-        remaining_notional = max(0.0, remaining_notional - principal_pay)
+        remaining_notional = max(0.0, remaining_notional - principal_pay / redemption_factor)
 
     return not amounts, accrued_interest, amounts, t_periods_list, t_years_list
 
@@ -676,6 +679,14 @@ def run_batch(
             if isinstance(req.term_sheet, dict)
             else f"ROW-{pos}"
         )
+        if req.pre_error is not None:
+            row_outputs[pos] = BatchRowResult(
+                row_index=req.row_index,
+                identifier=fallback_id,
+                status="error",
+                error=req.pre_error,
+            )
+            continue
         try:
             ts = (
                 req.term_sheet

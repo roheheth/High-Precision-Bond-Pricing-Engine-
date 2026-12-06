@@ -309,6 +309,9 @@ def yield_from_price(
     f_lo: float = 0.0
     f_hi: float = 0.0
 
+    # Relative price tolerance scales with target magnitude (avoids float64 ULP stall on 1e9+ faces)
+    eff_tol = tol * max(1.0, target_dirty)
+
     for it in range(1, _MAX_NEWTON_ITERS + 1):
         try:
             p_val, dp_dy = _price_and_deriv_yield(cf_sched, y, freq, comp)
@@ -323,7 +326,7 @@ def yield_from_price(
         if err <= 0.0 and (bracket_hi is None or y < bracket_hi):
             bracket_hi, f_hi = y, err
 
-        if abs(err) <= tol:
+        if abs(err) <= eff_tol:
             return YieldSolveResult(
                 yield_value=y,
                 iterations=it,
@@ -346,7 +349,7 @@ def yield_from_price(
             break
         if bracket_hi is not None and y_next > bracket_hi:
             break
-        if abs(step) <= 1e-14 and abs(err) <= tol:
+        if abs(step) <= 1e-14 and abs(err) <= eff_tol:
             y = y_next
             p_val, _ = _price_and_deriv_yield(cf_sched, y, freq, comp)
             return YieldSolveResult(
@@ -376,7 +379,7 @@ def yield_from_price(
     y_root, b_iters, b_res = _brent_solve(objective, lo, hi, fa, fb, tol=min(tol, 1e-13))
     p_final, _ = _price_and_deriv_yield(cf_sched, y_root, freq, comp)
     final_res = abs(p_final - target_dirty)
-    if not math.isfinite(final_res) or final_res > max(tol * 10.0, 1e-9):
+    if not math.isfinite(final_res) or final_res > max(tol * 10.0, 1e-9) * max(1.0, target_dirty):
         raise BondEngineError(
             ErrorCode.NO_YIELD_SOLUTION,
             f"Yield solver failed to converge within tolerance {tol}; final residual {final_res}.",
@@ -452,6 +455,7 @@ def z_spread(
             deriv += -pv * t
         return dirty, deriv
 
+    eff_tol = tol * max(1.0, target_dirty)
     z = 0.0
     for it in range(1, _MAX_NEWTON_ITERS + 1):
         try:
@@ -461,7 +465,7 @@ def z_spread(
         err = p_val - target_dirty
         if not math.isfinite(err) or not math.isfinite(dp_dz):
             break
-        if abs(err) <= tol:
+        if abs(err) <= eff_tol:
             return ZSpreadResult(
                 z_spread=z,
                 iterations=it,

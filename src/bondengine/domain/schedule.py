@@ -242,7 +242,8 @@ def generate_schedule(
 
     # Map each unadjusted boundary interval to coupon period metadata.
     remaining_notional = term_sheet.face_value
-    bullet_principal = term_sheet.face_value * (term_sheet.redemption_percent / 100.0)
+    redemption_factor = term_sheet.redemption_percent / 100.0
+    bullet_principal = term_sheet.face_value * redemption_factor
     periods: list[CouponPeriod] = []
     has_stubs = False
 
@@ -389,7 +390,7 @@ def generate_schedule(
                 icma_subperiods=subperiods,
             )
         )
-        remaining_notional = max(0.0, remaining_notional - principal_pay)
+        remaining_notional = max(0.0, remaining_notional - principal_pay / redemption_factor)
 
     return BondSchedule(
         term_sheet_id=term_sheet.identifier,

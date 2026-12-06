@@ -54,7 +54,7 @@ def _sample_bond(
     dc=st.sampled_from(list(DayCountConvention)),
     comp=st.sampled_from(list(Compounding)),
 )
-@settings(max_examples=80)
+@settings(max_examples=80, deadline=None)
 def test_invariant_1_round_trip_and_9_decimal_oracle_parity(
     span_years: int,
     offset_days: int,

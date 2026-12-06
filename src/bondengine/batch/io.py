@@ -154,14 +154,20 @@ def _row_dict_to_request(row_idx: int, raw: dict[str, Any]) -> BatchBondRequest:
             discount_on_payment_date=_parse_bool_strict(raw.get("discount_on_payment_date", False), default=False),
             yield_time_basis=str(raw.get("yield_time_basis", "period_count") or "period_count"),
         )
-    except BondEngineError:
-        raise
+    except BondEngineError as exc:
+        return BatchBondRequest(
+            row_index=row_idx,
+            term_sheet={"identifier": str(raw.get("identifier", f"ROW-{row_idx}"))},
+            settlement_date=str(raw.get("settlement_date", "")),
+            pre_error=exc.to_dict(),
+        )
     except Exception as exc:
         # Preserve malformed row for per-row isolation in run_batch
         return BatchBondRequest(
             row_index=row_idx,
-            term_sheet={"identifier": str(raw.get("identifier", f"ROW-{row_idx}")), "_bad_parse": str(exc)},
+            term_sheet={"identifier": str(raw.get("identifier", f"ROW-{row_idx}"))},
             settlement_date=str(raw.get("settlement_date", "")),
+            pre_error=BondEngineError(ErrorCode.INVALID_INPUT, str(exc)).to_dict(),
         )
 
 
@@ -185,8 +191,9 @@ def load_batch_csv(path: str | Path) -> list[BatchBondRequest]:
                 requests.append(
                     BatchBondRequest(
                         row_index=idx,
-                        term_sheet={"identifier": str(row.get("identifier", f"ROW-{idx}")), "_error": exc.message},
+                        term_sheet={"identifier": str(row.get("identifier", f"ROW-{idx}"))},
                         settlement_date=str(row.get("settlement_date", "")),
+                        pre_error=exc.to_dict(),
                     )
                 )
     return requests
@@ -209,12 +216,25 @@ def load_batch_ndjson(path: str | Path) -> list[BatchBondRequest]:
             try:
                 obj = json.loads(stripped)
                 requests.append(_row_dict_to_request(idx, obj))
+            except BondEngineError as exc:
+                requests.append(
+                    BatchBondRequest(
+                        row_index=idx,
+                        term_sheet={"identifier": f"ROW-{idx}"},
+                        settlement_date="",
+                        pre_error=exc.to_dict(),
+                    )
+                )
             except Exception as exc:
                 requests.append(
                     BatchBondRequest(
                         row_index=idx,
-                        term_sheet={"identifier": f"ROW-{idx}", "_bad_json": str(exc)},
+                        term_sheet={"identifier": f"ROW-{idx}"},
                         settlement_date="",
+                        pre_error=BondEngineError(
+                            ErrorCode.INVALID_INPUT,
+                            f"Malformed NDJSON line: {exc}",
+                        ).to_dict(),
                     )
                 )
     return requests
