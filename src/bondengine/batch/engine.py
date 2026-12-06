@@ -94,7 +94,13 @@ class BatchRowResult:
 
 @dataclass(frozen=True)
 class BatchResult:
-    """Complete batch execution result with throughput telemetry and deterministic output hash."""
+    """Complete batch execution result with throughput telemetry and portable canonical hash.
+
+    Attributes:
+        output_hash: Portable canonical SHA-256 hash over rounded prices (4 dp) and 1e-9 quantized
+            risk/yield metrics (invariant across CPU SIMD dispatch levels).
+        raw_hash: Optional machine-dependent diagnostic SHA-256 hash over raw IEEE-754 float64 bits.
+    """
 
     total_rows: int
     succeeded: int
@@ -103,6 +109,7 @@ class BatchResult:
     bonds_per_second: float
     output_hash: str
     results: tuple[BatchRowResult, ...]
+    raw_hash: str = ""
 
 
 def _parse_settlement_date(val: date | str) -> date:
@@ -111,8 +118,62 @@ def _parse_settlement_date(val: date | str) -> date:
     return _strict_date(val, "settlement_date")
 
 
+def _hash_quantized_float(hasher: Any, value: float | None, scale: float) -> None:
+    """Encode an optional float quantized onto a decimal integer grid to avoid IEEE LSB drift."""
+    if value is None:
+        hasher.update(b"\x00")
+        return
+    scaled = float(np.rint(float(value) * scale))
+    if math.isfinite(scaled) and abs(scaled) < 9.0e18:
+        q = int(np.int64(scaled))
+        hasher.update(b"\x01" + struct.pack("<q", q))
+    else:
+        hasher.update(b"\x02" + f"{float(value):.9e}".encode("ascii"))
+
+
 def _compute_batch_output_hash(rows: Sequence[BatchRowResult]) -> str:
-    """Compute a deterministic SHA-256 hash over numeric and error payloads (excluding wall-clock timings)."""
+    """Compute a portable canonical SHA-256 hash across runs, OSes, and CPU SIMD levels.
+
+    Uses already-rounded 4-dp quoted price fields and 1e-9 integer-quantized metrics
+    (never raw IEEE-754 float bytes).
+    """
+    hasher = hashlib.sha256()
+    hasher.update(struct.pack("<I", len(rows)))
+    for row in rows:
+        hasher.update(struct.pack("<I", row.row_index))
+        hasher.update(row.identifier.encode("utf-8"))
+        hasher.update(b"\x00")
+        hasher.update(row.status.encode("ascii"))
+        hasher.update(b"\x00")
+        if row.status == "ok":
+            for price_val in (
+                row.clean_price_rounded,
+                row.accrued_interest_rounded,
+                row.dirty_price_rounded,
+            ):
+                _hash_quantized_float(hasher, price_val, 10_000.0)
+            for metric_val in (
+                row.yield_value,
+                row.macaulay_duration,
+                row.modified_duration,
+                row.convexity,
+                row.dv01_per_100_face,
+            ):
+                _hash_quantized_float(hasher, metric_val, 1_000_000_000.0)
+            if row.curve_hash is not None:
+                hasher.update(row.curve_hash.encode("ascii"))
+            if row.time_basis is not None:
+                hasher.update(b"\x03" + row.time_basis.encode("ascii"))
+        else:
+            code = str((row.error or {}).get("code", ""))
+            msg = str((row.error or {}).get("message", ""))
+            hasher.update(code.encode("utf-8") + b"\x00" + msg.encode("utf-8"))
+        hasher.update(b"\xff")
+    return hasher.hexdigest()
+
+
+def _compute_raw_batch_output_hash(rows: Sequence[BatchRowResult]) -> str:
+    """Compute a machine-dependent diagnostic SHA-256 hash over raw IEEE-754 float64 bytes."""
     hasher = hashlib.sha256()
     hasher.update(struct.pack("<I", len(rows)))
     for row in rows:
@@ -767,6 +828,7 @@ def run_batch(
     failed = len(final_rows) - succeeded
     bps = float(n_total) / elapsed if elapsed > 0.0 else float("inf")
     out_hash = _compute_batch_output_hash(final_rows)
+    raw_hash = _compute_raw_batch_output_hash(final_rows)
 
     return BatchResult(
         total_rows=n_total,
@@ -776,6 +838,7 @@ def run_batch(
         bonds_per_second=bps,
         output_hash=out_hash,
         results=final_rows,
+        raw_hash=raw_hash,
     )
 
 

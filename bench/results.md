@@ -3,32 +3,32 @@
 Measured directly by `bench/run_bench.py` (no hardcoded or extrapolated metrics).
 
 ## Environment
-- **OS:** Windows 10 (AMD64)
-- **CPU:** Intel64 Family 6 Model 165 Stepping 2, GenuineIntel (8 logical cores)
-- **RAM:** 7.84 GB
-- **Python:** 3.11.3
+- **OS:** Linux 6.6.87.2-microsoft-standard-WSL2 (x86_64)
+- **CPU:** unknown (8 logical cores)
+- **RAM:** 3.74 GB
+- **Python:** 3.12.8
 - **NumPy:** 2.2.6
 
 ## Single-Bond Latency (500 diverse bonds)
 | Operation | p50 (ms) | p95 (ms) | p99 (ms) | Mean (ms) |
 | :--- | ---: | ---: | ---: | ---: |
-| `price_from_yield` | 0.1332 | 0.3982 | 0.6044 | 0.1733 |
-| `yield_from_price` | 0.1207 | 0.3852 | 0.5512 | 0.1579 |
+| `price_from_yield` | 0.3971 | 1.4106 | 1.9148 | 0.5476 |
+| `yield_from_price` | 0.3345 | 1.2701 | 1.7045 | 0.4525 |
 
 ## Solver Iteration Statistics
-- Min: `1` | Mean: `4.63` | p95: `6.0` | Max: `7` | Brent fallbacks: `0`
+- Min: `1` | Mean: `4.62` | p95: `6.0` | Max: `7` | Brent fallbacks: `0`
 
 ## Vector vs Scalar Speedup (1,000 diverse bonds)
-- Scalar `price_from_yield` loop: `0.1683 s` (`5,940.2 bonds/sec`)
-- Vectorized `run_batch`: `0.0706 s` (`14,158.2 bonds/sec`)
-- **Speedup:** `2.38x`
+- Scalar `price_from_yield` loop: `1.1229 s` (`890.5 bonds/sec`)
+- Vectorized `run_batch`: `0.1377 s` (`7,264.3 bonds/sec`)
+- **Speedup:** `8.16x`
 
 ## Batch Throughput Scaling
 | Batch Size | Succeeded | Elapsed (s) | Throughput (bonds/sec) | Output Hash (prefix) |
 | ---: | ---: | ---: | ---: | :--- |
-| 1,000 | 1,000 | 0.0540 | 18,533.3 | `ba7083337be1` |
-| 10,000 | 10,000 | 0.7193 | 13,903.2 | `deca62adbc56` |
-| 100,000 | 100,000 | 7.5704 | 13,209.3 | `55a74d400bd6` |
+| 1,000 | 1,000 | 0.2044 | 4,892.1 | `53c5c254398e` |
+| 10,000 | 10,000 | 1.3120 | 7,621.7 | `749aacb829f3` |
+| 100,000 | 100,000 | 14.4201 | 6,934.7 | `5797ad76d1e9` |
 
 ## 10x Scale (1,000,000 Bonds) Bottleneck Analysis & Remediation
 1. **Python schedule/date loop overhead:** Per-bond date stepping and `daycount` dispatch dominate ~75% of wall time at 100k–1M scale; **Remediation:** cache schedules by canonical term-sheet hash (already active in `run_batch`) and vectorize date math or compile hot schedule extraction in Numba / Rust (PyO3).

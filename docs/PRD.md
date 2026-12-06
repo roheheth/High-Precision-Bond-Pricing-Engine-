@@ -45,7 +45,7 @@
 
 **FR-8 Batch engine.** Accept CSV or NDJSON of bonds, return results in the SAME order. Vectorized with NumPy; no Python per-cash-flow loops in the hot path. Report bonds per second.
 
-**FR-9 Determinism.** No dependency on wall clock, locale, hash ordering or thread timing. Same inputs produce byte-identical outputs across runs and machines. Explicit as-of/settlement date always required. Seeded RNG only.
+**FR-9 Determinism.** No dependency on wall clock, locale, hash ordering or thread timing. Canonical output hash is identical across runs, thread counts and NumPy SIMD levels; raw float bits may differ at ~1e-16. Explicit as-of/settlement date always required. Seeded RNG only.
 
 **FR-10 Explainability.** Every price response includes the audit trail: each cash-flow date, amount, year fraction, discount factor and PV.
 

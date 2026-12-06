@@ -2,6 +2,8 @@
 
 Deterministic, high-throughput bond pricing, schedule generation, risk analytics, elasticity estimation, and batch valuation library with a FastAPI REST API, CLI, and zero-CDN trading-desk web UI.
 
+> **Determinism:** Canonical `output_hash` is identical across runs, thread counts and NumPy SIMD levels; raw float bits may differ at `~1e-16` (exposed optionally via `raw_hash`).
+
 ## Architecture Flow
 
 ```text

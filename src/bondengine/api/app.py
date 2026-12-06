@@ -633,6 +633,7 @@ async def post_batch(
         "elapsed_seconds": res.elapsed_seconds,
         "bonds_per_second": res.bonds_per_second,
         "output_hash": res.output_hash,
+        "raw_hash": res.raw_hash,
         "results": [asdict(r) for r in res.results],
     }
 

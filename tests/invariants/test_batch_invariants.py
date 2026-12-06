@@ -156,7 +156,7 @@ def test_invariant_9_scalar_vs_vector_parity_yield_curve_and_solve() -> None:
 
 
 @pytest.mark.invariant
-def test_invariant_10_determinism_across_runs_and_threads(tmp_path) -> None:
+def test_invariant_10_determinism_across_runs_and_simd(tmp_path) -> None:
     reqs = generate_sample_bonds(200, seed=555)
     r1 = run_batch(reqs)
     r2 = run_batch(reqs)
@@ -168,7 +168,39 @@ def test_invariant_10_determinism_across_runs_and_threads(tmp_path) -> None:
     write_batch_ndjson(r2, p2)
     assert p1.read_bytes() == p2.read_bytes()
 
-    # Cross-thread-count determinism via isolated subprocesses
+    # Cross-SIMD determinism via isolated subprocesses running the 1,000-bond sample
+    script = (
+        "import json, sys; from pathlib import Path; sys.path.insert(0, 'src'); "
+        "from bondengine.batch.io import generate_sample_bonds, load_batch_csv; "
+        "from bondengine.batch.engine import run_batch; "
+        "sample = Path('data/sample_bonds.csv'); "
+        "reqs = load_batch_csv(sample) if sample.exists() else generate_sample_bonds(1000); "
+        "res = run_batch(reqs); "
+        "print(json.dumps({'hash': res.output_hash, 'raw_hash': res.raw_hash, 'succeeded': res.succeeded}))"
+    )
+    simd_variants = [
+        "",
+        "AVX512F AVX512CD AVX512_SKX AVX512_CLX AVX512_CNL AVX512_ICL AVX512_SPR",
+        "AVX2 FMA3 AVX F16C",
+        "AVX512F AVX512CD AVX512_SKX AVX512_CLX AVX512_CNL AVX512_ICL AVX512_SPR AVX2 FMA3 AVX F16C",
+    ]
+    hashes: list[str] = []
+    for disabled in simd_variants:
+        env = dict(os.environ)
+        if disabled:
+            env["NPY_DISABLE_CPU_FEATURES"] = disabled
+        else:
+            env.pop("NPY_DISABLE_CPU_FEATURES", None)
+        proc = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True, env=env)
+        data = json.loads(proc.stdout.strip())
+        assert data["succeeded"] == 1000
+        hashes.append(data["hash"])
+    assert len(set(hashes)) == 1
+
+
+@pytest.mark.invariant
+def test_batch_determinism_across_blas_thread_env() -> None:
+    """Verify identical outputs across BLAS/OMP thread env settings (informational; elementwise NumPy ignores BLAS)."""
     script = (
         "import json, sys; sys.path.insert(0, 'src'); "
         "from dataclasses import asdict; "
