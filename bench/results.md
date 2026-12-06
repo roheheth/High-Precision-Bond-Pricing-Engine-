@@ -12,23 +12,23 @@ Measured directly by `bench/run_bench.py` (no hardcoded or extrapolated metrics)
 ## Single-Bond Latency (500 diverse bonds)
 | Operation | p50 (ms) | p95 (ms) | p99 (ms) | Mean (ms) |
 | :--- | ---: | ---: | ---: | ---: |
-| `price_from_yield` | 0.3971 | 1.4106 | 1.9148 | 0.5476 |
-| `yield_from_price` | 0.3345 | 1.2701 | 1.7045 | 0.4525 |
+| `price_from_yield` | 0.2229 | 0.6916 | 0.8385 | 0.2844 |
+| `yield_from_price` | 0.1812 | 0.5730 | 0.6985 | 0.2344 |
 
 ## Solver Iteration Statistics
-- Min: `1` | Mean: `4.62` | p95: `6.0` | Max: `7` | Brent fallbacks: `0`
+- Min: `1` | Mean: `4.36` | p95: `5.0` | Max: `7` | Brent fallbacks: `0`
 
 ## Vector vs Scalar Speedup (1,000 diverse bonds)
-- Scalar `price_from_yield` loop: `1.1229 s` (`890.5 bonds/sec`)
-- Vectorized `run_batch`: `0.1377 s` (`7,264.3 bonds/sec`)
-- **Speedup:** `8.16x`
+- Scalar `price_from_yield` loop: `0.2816 s` (`3,551.3 bonds/sec`)
+- Vectorized `run_batch`: `0.0784 s` (`12,747.0 bonds/sec`)
+- **Speedup:** `3.59x`
 
 ## Batch Throughput Scaling
 | Batch Size | Succeeded | Elapsed (s) | Throughput (bonds/sec) | Output Hash (prefix) |
 | ---: | ---: | ---: | ---: | :--- |
-| 1,000 | 1,000 | 0.2044 | 4,892.1 | `53c5c254398e` |
-| 10,000 | 10,000 | 1.3120 | 7,621.7 | `749aacb829f3` |
-| 100,000 | 100,000 | 14.4201 | 6,934.7 | `5797ad76d1e9` |
+| 1,000 | 1,000 | 0.0846 | 11,813.9 | `53c5c254398e` |
+| 10,000 | 10,000 | 0.9361 | 10,682.6 | `749aacb829f3` |
+| 100,000 | 100,000 | 10.7716 | 9,283.7 | `5797ad76d1e9` |
 
 ## 10x Scale (1,000,000 Bonds) Bottleneck Analysis & Remediation
 1. **Python schedule/date loop overhead:** Per-bond date stepping and `daycount` dispatch dominate ~75% of wall time at 100k–1M scale; **Remediation:** cache schedules by canonical term-sheet hash (already active in `run_batch`) and vectorize date math or compile hot schedule extraction in Numba / Rust (PyO3).

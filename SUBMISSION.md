@@ -5,43 +5,44 @@
 **Target Commit Hash:** <fill after final commit>
 
 ## 1. Problem Definition
-BondEngine is a deterministic, high-throughput fixed-income pricing, risk, and elasticity engine. Given an immutable bond term sheet, a settlement date, and either a yield or a zero curve, it computes unadjusted accrual schedules, calendar-adjusted payment dates, accrued interest, clean/dirty price, YTM, Z-spread, analytical risk measures, a cash-flow PV audit trail, and price-yield/demand elasticity.
+BondEngine is a deterministic, high-throughput fixed-income pricing, risk, and elasticity engine. Given an immutable bond term sheet, settlement date, and yield or zero curve, it computes unadjusted accrual schedules, adjusted payment dates, accrued interest, clean/dirty price, YTM, Z-spread, analytical risk metrics, a PV audit trail, and price-yield/demand elasticity.
 
-## 2. Solution Approach with Use Cases
-- **Trader / Desk:** Enter or load sample bonds, toggle Price vs. Yield solving, inspect cash flows, and shock yields `-300` to `+300 bp`.
-- **Risk / Ops:** Upload CSV/NDJSON portfolios (`100k+` bonds) for vectorized revaluation against a curve snapshot with per-row error isolation and SHA-256 output hashing.
-- **Pricing Analyst:** Compute price-yield elasticity (`-ModDur * y`) and fit log-log RFQ demand curves (`log Q = a + epsilon * log P`) with seeded bootstrap confidence intervals and revenue-maximizing price bands.
-- **Evaluator:** Run `make run` or `docker build && docker run` to execute all 67 tests, sample batch, benchmark, 13-invariant check, and web UI.
+## 2. Solution Approach & Conventions
+- **Trader / Desk:** Price vs. yield solving, cash-flow audit export, and `-300..+300 bp` shock curves.
+- **Risk / Ops:** Portfolio CSV/NDJSON batch valuation (`100k+` bonds) with row isolation and SHA-256 hashing.
+- **Analyst:** Price-yield elasticity (`-ModDur * y`) and log-log RFQ demand OLS (`log Q = a + epsilon * log P`) with chunked bootstrap CIs.
+- **Evaluator:** One-command verification via `make run` or `docker build -t bondengine . && docker run --rm -p 8000:8000 bondengine`.
 
-**Key Trade-Off:** Hot-path math uses `float64` NumPy while a 50-digit `Decimal` oracle proves parity (`< 1e-9`), giving ~50x higher speed than `Decimal` everywhere without sacrificing precision.
+**Key Trade-Off:** Hot-path math uses `float64` NumPy while a 50-digit `Decimal` oracle proves parity (`< 1e-9`) without paying `Decimal` overhead on vectorized batches.
 
-**Conventions:** Default yield discounting uses `yield_time_basis="period_count"` (Street/ISMA), accumulating coupon periods; setting `yield_time_basis="day_count"` uses `year_fraction(settle, accrual_end)` under the bond's day count (`ACT/ACT ICMA` stays period-count by definition), matching QuantLib `cleanPrice` (`< 1e-8`). Optional `discount_on_payment_date=True` discounts on business-day-adjusted payment dates (keeping accrual unadjusted), and curve pricing validates `settlement_date == curve.as_of_date` (`period_count` default, `act365f` alternative).
+**Conventions:** Default yield discounting uses `yield_time_basis="period_count"` (Street/ISMA); `yield_time_basis="day_count"` discounts on `year_fraction(settle, accrual_end)` (`ACT/ACT ICMA` stays period-count by definition), matching QuantLib `cleanPrice` (`< 1e-8`). Optional `discount_on_payment_date=True` discounts on business-day-adjusted payment dates (keeping accrual unadjusted). Curve pricing requires `settlement_date == curve.as_of_date` unless `allow_curve_date_mismatch=True`, defaulting to `time_basis="period_count"` with `"act365f"` as the date-based alternative.
 
 ## 3. User Interface Design
-A zero-CDN vanilla HTML/CSS/JS UI served by FastAPI using locally vendored `Chart.js v4.4.7`, dark/light tokens, right-aligned tabular monospace numerics, focus rings, and icon+text pass/fail badges across 7 screens: **Pricer**, **Cash-Flow Audit**, **Risk & Sensitivity** (shock slider + bump table), **Batch** (drag-and-drop CSV + virtualized table), **Elasticity**, **Curve** (rates/DFs + Z-spread), and **Verification Dashboard** (`GET /verify`).
+Zero-CDN vanilla HTML/CSS/JS SPA served by FastAPI with vendored `Chart.js v4.4.7`, dark/light themes, tabular monospace numerics, and accessible pass/fail badges across 7 screens: **Pricer**, **Cash-Flow Audit**, **Risk & Sensitivity**, **Batch**, **Elasticity**, **Curve & Z-Spread**, and **Tests** (`GET /verify`).
 
-## 4. System Architecture & Technical Approach
-- **Domain (`domain/`):** Pure `daycount.py` (`ACT/365F`, `ACT/360`, `30/360 US` ISDA §4.16(f), `30E/360`, `ACT/ACT ISDA`, `ACT/ACT ICMA` stub reference periods), `calendar.py` (`Following`, `Modified Following`, `Preceding`, `Unadjusted`), strict Pydantic v2 `BondTermSheet`, and backward `schedule.py` (step-ups, amortization, EOM, stubs).
-- **Pricing & Risk (`pricing/`, `risk/`, `oracle/`):** `pricer.py` supports periodic/annual/continuous compounding with `log1p` stability; `yield_solver.py` pairs Newton-Raphson with Brent fallback (`tol=1e-12`); `analytics.py` computes analytical Macaulay/Modified duration, convexity, and DV01 verified by central-difference `bump.py`.
-- **Vectorized Batch (`batch/`):** Packs future flows into flat 1D CSR NumPy arrays (`cf_amounts`, `cf_t_periods`, `cf_t_years`, `row_starts`) and evaluates prices, risk, curves (`np.interp`), and batched Newton steps via `np.add.reduceat` with zero Python per-cash-flow loops.
+## 4. System Architecture
+- **Domain (`domain/`):** Pure `daycount.py` (`ACT/365F`, `ACT/360`, `30/360 US` ISDA §4.16(f), `30E/360`, `ACT/ACT ISDA`, `ACT/ACT ICMA`), `calendar.py` (`Following`, `Modified Following`, `Preceding`, `Unadjusted`), Pydantic v2 `BondTermSheet`, and backward `schedule.py` (stubs, EOM, step-ups, amortization scaled by `redemption_percent`).
+- **Pricing & Risk (`pricing/`, `risk/`, `oracle/`):** `pricer.py` (`log1p` compounding stability), `yield_solver.py` (Newton-Raphson + Brent fallback, relative price tolerance), `analytics.py` + `bump.py` central-difference verification, and 50-digit `Decimal` oracle.
+- **Vectorized Batch (`batch/`):** Flat 1D CSR NumPy arrays evaluated via `np.add.reduceat` and `np.interp` with zero Python per-cash-flow loops.
 
-## 5. Invariants, Concurrency & Edge Conditions
-67 automated tests (unit, ISDA/ICMA golden vectors, Hypothesis properties, API/CLI, hardening regressions) and `GET /verify` prove all 13 PRD invariants: yield round-trip (`< 1e-10`), strict yield monotonicity, par on coupon dates (`100.0`), `dirty = clean + accrued` (`0` on coupon dates), zero-coupon/zero-yield identities, analytic-vs-bump risk parity, principal sum = face, scalar-vs-vector agreement (`< 1e-12`), `float64`-vs-`Decimal` parity (`< 1e-9`), canonical output hash identical across runs, thread counts and NumPy SIMD levels (raw float bits may differ at ~1e-16), batch order/error isolation, and flat-curve parity. Adversarial tests cover 1-day stubs, leap-day issues, 100-year bonds, negative yields (`-1.85`), near-zero yields (`1e-14`), settlement on maturity, and malformed inputs.
+## 5. Invariants, Concurrency & Security
+94 tests (unit, ISDA/ICMA & QuantLib vectors, Hypothesis properties, API/CLI, security/hardening regressions) and `GET /verify` prove all 13 PRD invariants: yield round-trip (`< 1e-10`), strict monotonicity, par on coupon dates (`30/360 US`, `30E/360`, `ACT/ACT ICMA -> clean = 100`), `dirty = clean + accrued` (`0` on coupon dates), zero-coupon/zero-yield identities, analytic-vs-bump risk parity, principal sum = face, scalar-vs-vector parity (`< 1e-12`), `float64`-vs-`Decimal` parity (`< 1e-9`), canonical `output_hash` identical across runs, thread counts and NumPy SIMD levels (raw float bits may differ at `~1e-16`), row isolation, and flat-curve parity. Security hardening enforces threadpooled compute with a concurrency semaphore (`503`), chunked bootstrap bounds, CSP/`nosniff`, HTML escaping, and HTTP `422` validation mapping.
 
-## 6. Empirical Benchmarks & Performance Metrics
-Measured by `bench/run_bench.py` (`Windows 10 AMD64`, Intel 8-core, `7.84 GB` RAM, `Python 3.11.3`, `NumPy 2.2.6`, seeded synthetic portfolio):
-- **Single Price (500 bonds):** `p50=0.1332 ms`, `p95=0.3982 ms`, `p99=0.6044 ms`.
-- **Single Yield Solve (500 bonds):** `p50=0.1207 ms`, `p95=0.3852 ms`, `p99=0.5512 ms` (mean `4.63` iters, max `7`, `0` Brent fallbacks).
-- **Vector vs. Scalar (1k):** `2.38x` speedup (`0.0706 s` vs `0.1683 s`).
-- **Batch Scaling:** `1k` in `0.0540 s` (`18,533/s`); `10k` in `0.7193 s` (`13,903/s`); `100k` in `7.5704 s` (`13,209/s`).
-- **Containerized Verification:** `python:3.12.8-slim` Docker image builds from pinned `requirements.lock` and passes `67/67` tests in `14.88 s` and `13/13` `/verify` checks.
+## 6. Empirical Benchmarks (Linux Docker Python 3.12.8)
+Measured by `bench/run_bench.py` (`Linux 6.6.87 WSL2 x86_64`, 8 cores, `3.74 GB` container RAM, `Python 3.12.8`, `NumPy 2.2.6`):
+- **Single Price (500 bonds):** `p50=0.2229 ms`, `p95=0.6916 ms`, `p99=0.8385 ms`.
+- **Single Yield Solve (500 bonds):** `p50=0.1812 ms`, `p95=0.5730 ms`, `p99=0.6985 ms` (mean `4.36` iters, `0` Brent fallbacks).
+- **Vector vs. Scalar (1k):** `3.59x` speedup (`0.0784 s` vs `0.2816 s`).
+- **Batch Scaling:** `1k` in `0.0846 s` (`11,813.9/s`, hash `53c5c254398e`); `10k` in `0.9361 s` (`10,682.6/s`); `100k` in `10.7716 s` (`9,283.7/s`).
+- **Container & Supply Chain:** Multi-stage `python:3.12.8-slim` runtime image uses hash-pinned `requirements.lock` (`pip-audit` clean) and passes `94/94` tests (`91%` coverage) + `13/13` invariants.
 
-## 7. Trade-Off Analysis & Scalability Limits
-Scalar paths preserve readable cash-flow audit objects, while batch mode extracts zero-dataclass float buffers. At **10x scale (1M bonds)**, ~75% of wall time shifts to Python per-bond date stepping, `Decimal` rounding objects, GIL-bound CSR packing, and CSV I/O. **Remediation:** cache schedules by term-sheet hash (active), stream `50k`-row chunks across `multiprocessing` workers with deterministic merge, vectorize fixed-point rounding in NumPy, and move schedule extraction to Numba/Rust with Parquet/Arrow I/O.
+## 7. Scalability Limits (10x / 1M Bonds)
+At 1M bonds, Python per-bond date stepping, `Decimal` rounding objects, GIL-bound CSR packing, and CSV I/O dominate wall time. **Remediation:** term-sheet schedule caching (active), `50k`-row `multiprocessing` chunks, vectorized fixed-point rounding, Numba/Rust schedule extraction, and Parquet I/O.
 
-## 8. AI Assistance Audit Log (Mandatory)
-- **Tools Used:** Antigravity / Gemini coding assistant across design, implementation, and adversarial review.
-- **Real Defects Diagnosed & Fixed:**
-  1. `math.log(1 + y/f)` caused `7.45e-8` cancellation drift vs. the `Decimal` oracle on `100y` bonds at `y=1e-14`; fixed using `math.log1p` / `np.log1p` with a regression test.
-  2. `round_price` threw `decimal.InvalidOperation` on extreme prices (`9.98e226`) and leaked `-0.0`; fixed with `1e16` guard, `localcontext(prec=50)`, and zero normalization.
-  3. `TermSheetPayloadSchema.model_dump()` passed `holiday_calendar: None` (`exclude_none=True` fix), and `/batch` manual JSON parsing leaked raw `bytes` in Pydantic errors causing `500`s (`include_input=False` fix).
+## 8. AI Assistance Audit Log (Summary)
+- **Tools Used:** Antigravity / Gemini coding assistant across design, implementation, and adversarial hardening.
+- **Key Defects Caught & Fixed (details in `AI_LOG.md`):**
+  1. `math.log(1 + y/f)` `7.45e-8` cancellation drift on `100y` bonds at `y=1e-14` -> `log1p`/`np.log1p` fix.
+  2. `Decimal.quantize` overflow (`9.98e226`) & `-0.0` leakage -> `1e16` guard + `prec=50` + normalization.
+  3. Non-JSON-serializable `bytes` / `ValueError` in FastAPI `ValidationError` handlers -> `include_input=False` & `default=str` sanitization.
+  4. Amortizing non-par (`redemption_percent != 100`) notional reduction -> scaled by `principal / (redemption_percent / 100)`.
