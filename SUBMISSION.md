@@ -15,6 +15,8 @@ BondEngine is a deterministic, high-throughput fixed-income pricing, risk, and e
 
 **Key Trade-Off:** Hot-path math uses `float64` NumPy while a 50-digit `Decimal` oracle proves parity (`< 1e-9`), giving ~50x higher speed than `Decimal` everywhere without sacrificing precision.
 
+**Conventions:** Default yield discounting uses `yield_time_basis="period_count"` (Street/ISMA), accumulating coupon periods; setting `yield_time_basis="day_count"` uses `year_fraction(settle, accrual_end)` under the bond's day count (`ACT/ACT ICMA` stays period-count by definition), matching QuantLib `cleanPrice` (`< 1e-8`). Optional `discount_on_payment_date=True` discounts on business-day-adjusted payment dates (keeping accrual unadjusted), and curve pricing validates `settlement_date == curve.as_of_date` (`period_count` default, `act365f` alternative).
+
 ## 3. User Interface Design
 A zero-CDN vanilla HTML/CSS/JS UI served by FastAPI using locally vendored `Chart.js v4.4.7`, dark/light tokens, right-aligned tabular monospace numerics, focus rings, and icon+text pass/fail badges across 7 screens: **Pricer**, **Cash-Flow Audit**, **Risk & Sensitivity** (shock slider + bump table), **Batch** (drag-and-drop CSV + virtualized table), **Elasticity**, **Curve** (rates/DFs + Z-spread), and **Verification Dashboard** (`GET /verify`).
 

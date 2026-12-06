@@ -54,6 +54,7 @@ class PriceRequestSchema(BaseModel):
     price_decimals: int = Field(default=4, ge=0, le=10)
     include_risk: bool = True
     discount_on_payment_date: bool = False
+    yield_time_basis: Literal["period_count", "day_count"] = "period_count"
     allow_curve_date_mismatch: bool = False
     time_basis: Literal["period_count", "act365f"] = "period_count"
 
@@ -68,6 +69,7 @@ class YieldRequestSchema(BaseModel):
     rounding: str = "ROUND_HALF_UP"
     price_decimals: int = Field(default=4, ge=0, le=10)
     discount_on_payment_date: bool = False
+    yield_time_basis: Literal["period_count", "day_count"] = "period_count"
 
 
 class ScheduleRequestSchema(BaseModel):
@@ -84,6 +86,7 @@ class RiskRequestSchema(BaseModel):
     bump_bp: float = Field(default=1.0, gt=0.0, le=100.0)
     shock_bp: float = Field(default=50.0, ge=-1000.0, le=1000.0)
     discount_on_payment_date: bool = False
+    yield_time_basis: Literal["period_count", "day_count"] = "period_count"
 
 
 class PriceYieldElasticityRequestSchema(BaseModel):
@@ -93,6 +96,8 @@ class PriceYieldElasticityRequestSchema(BaseModel):
     yield_value: float
     compounding: str = "periodic"
     discount_on_payment_date: bool = False
+    yield_time_basis: Literal["period_count", "day_count"] = "period_count"
+    yield_time_basis: Literal["period_count", "day_count"] = "period_count"
 
 
 class DemandElasticityRequestSchema(BaseModel):
@@ -125,6 +130,7 @@ class BatchJsonRowSchema(BaseModel):
     is_clean_price: bool = True
     compounding: str = "periodic"
     discount_on_payment_date: bool = False
+    yield_time_basis: Literal["period_count", "day_count"] = "period_count"
 
 
 class BatchJsonRequestSchema(BaseModel):

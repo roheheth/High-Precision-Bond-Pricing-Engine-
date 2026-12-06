@@ -64,6 +64,11 @@ python -m bench.run_bench
 python -m uvicorn bondengine.api.app:app --host 0.0.0.0 --port 8000
 ```
 
+## Conventions
+
+- **Yield discounting (`yield_time_basis`):** Defaults to `"period_count"` (Street / ICMA convention), accumulating coupon-period fractions from settlement and deriving `time_in_years = time_in_periods / frequency` for every day-count convention. Setting `yield_time_basis="day_count"` instead computes `time_in_years = year_fraction(settlement_date, accrual_end)` using the bond's day count (with `ACT/ACT ICMA` remaining period-count by definition) and `time_in_periods = time_in_years * frequency`, matching QuantLib `BondFunctions.cleanPrice(..., ql.Compounded, ...)` to `< 1e-8` (accrued interest matches QuantLib to `< 1e-10` under both bases).
+- **Curve & payment-date timing (`time_basis`, `discount_on_payment_date`):** Curve pricing validates `settlement_date == curve.as_of_date` by default (`allow_curve_date_mismatch=True` to override) and defaults to `time_basis="period_count"` (alternative `"act365f"` uses `(payment_date - curve.as_of_date) / 365`). Set `discount_on_payment_date=True` to discount on calendar-adjusted payment dates while keeping accrued interest and coupons on unadjusted accrual dates.
+
 ## REST API Endpoints
 
 | Method & Path | Purpose |

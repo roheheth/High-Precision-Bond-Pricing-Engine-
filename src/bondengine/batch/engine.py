@@ -28,7 +28,12 @@ from bondengine.domain.schedule import (
     _is_end_of_month,
 )
 from bondengine.domain.termsheet import BondTermSheet, parse_term_sheet
-from bondengine.pricing.cashflows import payment_date_year_fraction, validate_settlement_date
+from bondengine.pricing.cashflows import (
+    YieldTimeBasis,
+    payment_date_year_fraction,
+    validate_settlement_date,
+    validate_yield_time_basis,
+)
 from bondengine.pricing.curve import (
     CurveInterpolation,
     CurveTimeBasis,
@@ -65,6 +70,7 @@ class BatchBondRequest:
     compounding: Compounding | str = Compounding.PERIODIC
     rounding: RoundingMode = RoundingMode.HALF_UP
     discount_on_payment_date: bool = False
+    yield_time_basis: YieldTimeBasis | str = "period_count"
 
 
 @dataclass(frozen=True)
@@ -363,6 +369,7 @@ def _extract_bond_cf_arrays(
     discount_on_payment_date: bool = False,
     curve_as_of_date: date | None = None,
     curve_time_basis: CurveTimeBasis = "period_count",
+    yield_time_basis: YieldTimeBasis = "period_count",
 ) -> tuple[bool, float, list[float], list[float], list[float]]:
     """Fast zero-dataclass cash-flow extraction matching generate_schedule + build_cash_flows.
 
@@ -416,6 +423,9 @@ def _extract_bond_cf_arrays(
         )
         if discount_on_payment_date:
             t_yr = payment_date_year_fraction(settle, pay_date, dc)
+            t_per = t_yr * f_float
+        elif yield_time_basis == "day_count" and dc != DayCountConvention.ACT_ACT_ICMA:
+            t_yr = year_fraction(settle, maturity, dc)
             t_per = t_yr * f_float
         else:
             t_per = f_float * yf_rem
@@ -598,6 +608,9 @@ def _extract_bond_cf_arrays(
         if discount_on_payment_date:
             t_yr = payment_date_year_fraction(settle, pay_date, dc)
             t_per = t_yr * f_float
+        elif yield_time_basis == "day_count" and dc != DayCountConvention.ACT_ACT_ICMA:
+            t_yr = year_fraction(settle, p_end, dc)
+            t_per = t_yr * f_float
         else:
             t_per = cum_periods
             t_yr = cum_periods / f_float
@@ -671,6 +684,7 @@ def run_batch(
             )
             settle = _parse_settlement_date(req.settlement_date)
             comp = parse_compounding(req.compounding)
+            req_y_basis = validate_yield_time_basis(req.yield_time_basis)
             is_curve_row = curve is not None and req.yield_value is None and req.target_price is None
             if is_curve_row and curve is not None:
                 validate_curve_settlement(curve, settle, allow_mismatch=allow_curve_date_mismatch)
@@ -691,6 +705,7 @@ def run_batch(
                 ts.amortization_schedule,
                 settle,
                 req.discount_on_payment_date,
+                req_y_basis,
                 resolved_basis if is_curve_row else "period_count",
                 curve.as_of_date if (is_curve_row and curve is not None and resolved_basis == "act365f") else None,
                 ts.business_day_convention if uses_pay_date else None,
@@ -705,6 +720,7 @@ def run_batch(
                     discount_on_payment_date=req.discount_on_payment_date,
                     curve_as_of_date=curve.as_of_date if (is_curve_row and curve is not None) else None,
                     curve_time_basis=resolved_basis if is_curve_row else "period_count",
+                    yield_time_basis=req_y_basis,
                 )
                 cf_cache[cf_key] = cached
             is_matured, acc_val, amts, tps, tys = cached
@@ -1007,6 +1023,7 @@ def _run_yield_solve_kernel(
                 is_clean=is_clean,
                 compounding=comp,
                 discount_on_payment_date=requests[pos].discount_on_payment_date,
+                yield_time_basis=validate_yield_time_basis(requests[pos].yield_time_basis),
             )
             solved_y[i] = res.yield_value
             methods[i] = res.method

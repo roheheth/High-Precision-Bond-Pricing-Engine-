@@ -8,7 +8,7 @@ from typing import Sequence
 
 from bondengine.domain.schedule import BondSchedule
 from bondengine.domain.termsheet import BondTermSheet
-from bondengine.pricing.cashflows import build_cash_flows
+from bondengine.pricing.cashflows import YieldTimeBasis, build_cash_flows
 from bondengine.pricing.pricer import (
     Compounding,
     parse_compounding,
@@ -53,6 +53,7 @@ def compute_price_yield_elasticity(
     shock_bps: Sequence[float] = DEFAULT_SHOCK_BPS,
     schedule: BondSchedule | None = None,
     discount_on_payment_date: bool = False,
+    yield_time_basis: YieldTimeBasis = "period_count",
 ) -> PriceYieldElasticityResult:
     """Compute price-yield elasticity and exact vs Taylor shock curve.
 
@@ -65,6 +66,7 @@ def compute_price_yield_elasticity(
         settlement_date,
         schedule=schedule,
         discount_on_payment_date=discount_on_payment_date,
+        yield_time_basis=yield_time_basis,
     )
     freq = term_sheet.frequency.value
     risk = compute_risk_from_cashflows(

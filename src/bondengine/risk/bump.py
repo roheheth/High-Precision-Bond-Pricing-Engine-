@@ -9,7 +9,7 @@ from datetime import date
 from bondengine.domain.errors import BondEngineError, ErrorCode
 from bondengine.domain.schedule import BondSchedule
 from bondengine.domain.termsheet import BondTermSheet
-from bondengine.pricing.cashflows import build_cash_flows
+from bondengine.pricing.cashflows import YieldTimeBasis, build_cash_flows
 from bondengine.pricing.pricer import (
     Compounding,
     parse_compounding,
@@ -47,6 +47,7 @@ def verify_risk_with_bump(
     dv01_tol: float = 1e-6,
     schedule: BondSchedule | None = None,
     discount_on_payment_date: bool = False,
+    yield_time_basis: YieldTimeBasis = "period_count",
 ) -> BumpComparison:
     """Verify analytical Modified duration, Convexity, and DV01 via central finite differences.
 
@@ -66,6 +67,7 @@ def verify_risk_with_bump(
         settlement_date,
         schedule=schedule,
         discount_on_payment_date=discount_on_payment_date,
+        yield_time_basis=yield_time_basis,
     )
     analytic = compute_risk_from_cashflows(
         cf_sched,

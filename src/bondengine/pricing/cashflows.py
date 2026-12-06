@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import date, datetime
+from typing import Literal
 
 from bondengine.domain.daycount import (
     DayCountConvention,
@@ -14,6 +15,28 @@ from bondengine.domain.daycount import (
 from bondengine.domain.errors import BondEngineError, ErrorCode
 from bondengine.domain.schedule import BondSchedule, CouponPeriod, generate_schedule
 from bondengine.domain.termsheet import BondTermSheet
+
+YieldTimeBasis = Literal["period_count", "day_count"]
+
+
+def validate_yield_time_basis(value: str) -> YieldTimeBasis:
+    """Validate yield discounting time basis without silent fallback."""
+    if not isinstance(value, str):
+        raise BondEngineError(
+            ErrorCode.INVALID_INPUT,
+            f"yield_time_basis must be a string, got {type(value).__name__}.",
+            fix_hint="Use 'period_count' or 'day_count'.",
+        )
+    norm = value.strip().lower()
+    if norm == "period_count":
+        return "period_count"
+    if norm == "day_count":
+        return "day_count"
+    raise BondEngineError(
+        ErrorCode.INVALID_INPUT,
+        f"Unsupported yield_time_basis: {value!r}.",
+        fix_hint="Use 'period_count' or 'day_count'.",
+    )
 
 
 @dataclass(frozen=True)
@@ -126,16 +149,21 @@ def build_cash_flows(
     settlement_date: date,
     schedule: BondSchedule | None = None,
     discount_on_payment_date: bool = False,
+    yield_time_basis: YieldTimeBasis = "period_count",
 ) -> CashFlowSchedule:
     """Compute accrued interest and future discounted-time cash flows for ``settlement_date``.
 
     Time-to-cashflow convention:
-    - Default (``discount_on_payment_date=False``, Street / ISMA):
+    - Default (``discount_on_payment_date=False``, ``yield_time_basis="period_count"``, Street / ISMA):
       Let ``f`` be coupon frequency per year. For the active period containing ``settlement_date``,
       ``yf_rem = max(0.0, period.day_count_fraction - yf_accrued)``; remaining periods is
       ``yf_rem / period.day_count_fraction`` (regular) or ``f * yf_rem`` (stub/zero-coupon).
       Each subsequent regular period adds ``1.0`` period; each stub adds ``f * dcf``.
       ``time_in_years = time_in_periods / f``.
+    - When ``yield_time_basis="day_count"`` (and ``discount_on_payment_date=False``):
+      ``time_in_years`` is the year fraction from ``settlement_date`` to each period's
+      unadjusted ``accrual_end`` using the bond's day count (``ACT/ACT ICMA`` uses
+      period count by definition), and ``time_in_periods = time_in_years * f``.
     - When ``discount_on_payment_date=True``:
       ``time_in_years`` is the year fraction from ``settlement_date`` to each period's
       calendar-adjusted ``payment_date`` (via ``payment_date_year_fraction``), and
@@ -143,6 +171,7 @@ def build_cash_flows(
       computed on UNADJUSTED accrual dates.
     """
     validate_settlement_date(term_sheet, settlement_date)
+    y_basis = validate_yield_time_basis(yield_time_basis)
     sched = schedule if schedule is not None else generate_schedule(term_sheet)
 
     if settlement_date == term_sheet.maturity_date:
@@ -196,6 +225,10 @@ def build_cash_flows(
             time_years = payment_date_year_fraction(
                 settlement_date, period.payment_date, term_sheet.day_count
             )
+            time_periods = time_years * float(freq)
+        elif y_basis == "day_count" and term_sheet.day_count != DayCountConvention.ACT_ACT_ICMA:
+            # ICMA defines regular/fractional period times via coupon period ratios.
+            time_years = year_fraction(settlement_date, period.accrual_end, term_sheet.day_count)
             time_periods = time_years * float(freq)
         else:
             time_periods = cum_periods

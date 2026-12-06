@@ -8,7 +8,7 @@ from decimal import Decimal, localcontext
 
 from bondengine.domain.schedule import BondSchedule
 from bondengine.domain.termsheet import BondTermSheet
-from bondengine.pricing.cashflows import build_cash_flows
+from bondengine.pricing.cashflows import YieldTimeBasis, build_cash_flows
 from bondengine.pricing.curve import (
     CurveInterpolation,
     CurveTimeBasis,
@@ -40,6 +40,7 @@ def decimal_price_from_yield(
     compounding: Compounding | str = Compounding.PERIODIC,
     schedule: BondSchedule | None = None,
     discount_on_payment_date: bool = False,
+    yield_time_basis: YieldTimeBasis = "period_count",
 ) -> DecimalPriceResult:
     """Reference Decimal implementation (prec=50) of price-from-yield."""
     comp = parse_compounding(compounding)
@@ -49,6 +50,7 @@ def decimal_price_from_yield(
         settlement_date,
         schedule=schedule,
         discount_on_payment_date=discount_on_payment_date,
+        yield_time_basis=yield_time_basis,
     )
 
     if cf_sched.is_matured or not cf_sched.items:

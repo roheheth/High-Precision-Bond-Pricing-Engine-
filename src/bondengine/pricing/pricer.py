@@ -11,7 +11,7 @@ from enum import Enum
 from bondengine.domain.errors import BondEngineError, ErrorCode
 from bondengine.domain.schedule import BondSchedule
 from bondengine.domain.termsheet import BondTermSheet
-from bondengine.pricing.cashflows import CashFlowItem, CashFlowSchedule, build_cash_flows
+from bondengine.pricing.cashflows import CashFlowItem, CashFlowSchedule, YieldTimeBasis, build_cash_flows
 from bondengine.pricing.curve import (
     CurveTimeBasis,
     ZeroCurve,
@@ -255,6 +255,7 @@ def price_from_yield(
     rounding: RoundingMode = RoundingMode.HALF_UP,
     price_decimals: int = 4,
     discount_on_payment_date: bool = False,
+    yield_time_basis: YieldTimeBasis = "period_count",
 ) -> PriceResult:
     """Compute clean price, accrued interest, dirty price, and audit trail from yield ``y``.
 
@@ -266,6 +267,7 @@ def price_from_yield(
         settlement_date,
         schedule=schedule,
         discount_on_payment_date=discount_on_payment_date,
+        yield_time_basis=yield_time_basis,
     )
     return price_from_cashflows_yield(
         cf_sched,

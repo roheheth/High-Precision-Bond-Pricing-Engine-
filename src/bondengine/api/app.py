@@ -183,6 +183,7 @@ async def post_price(req: PriceRequestSchema) -> dict[str, Any]:
                     is_clean=True,
                     compounding=req.compounding,
                     discount_on_payment_date=req.discount_on_payment_date,
+                    yield_time_basis=req.yield_time_basis,
                 )
                 risk = compute_risk_metrics(
                     ts,
@@ -190,6 +191,7 @@ async def post_price(req: PriceRequestSchema) -> dict[str, Any]:
                     solved.yield_value,
                     compounding=req.compounding,
                     discount_on_payment_date=req.discount_on_payment_date,
+                    yield_time_basis=req.yield_time_basis,
                 )
                 risk_payload = {
                     "implied_yield": solved.yield_value,
@@ -232,6 +234,7 @@ async def post_price(req: PriceRequestSchema) -> dict[str, Any]:
         rounding=rounding,
         price_decimals=req.price_decimals,
         discount_on_payment_date=req.discount_on_payment_date,
+        yield_time_basis=req.yield_time_basis,
     )
     risk_payload = None
     if req.include_risk and settle < ts.maturity_date:
@@ -241,6 +244,7 @@ async def post_price(req: PriceRequestSchema) -> dict[str, Any]:
             req.yield_value,
             compounding=comp,
             discount_on_payment_date=req.discount_on_payment_date,
+            yield_time_basis=req.yield_time_basis,
         )
         risk_payload = {
             "macaulay_duration": risk.macaulay_duration,
@@ -265,6 +269,7 @@ async def post_price(req: PriceRequestSchema) -> dict[str, Any]:
                 y_pt,
                 compounding=comp,
                 discount_on_payment_date=req.discount_on_payment_date,
+                yield_time_basis=req.yield_time_basis,
             )
             py_curve.append({"yield_value": y_pt, "clean_price": p_pt.clean_price, "dirty_price": p_pt.dirty_price})
 
@@ -300,6 +305,7 @@ async def post_yield(req: YieldRequestSchema) -> dict[str, Any]:
         is_clean=req.is_clean,
         compounding=comp,
         discount_on_payment_date=req.discount_on_payment_date,
+        yield_time_basis=req.yield_time_basis,
     )
     priced = price_from_yield(
         ts,
@@ -309,6 +315,7 @@ async def post_yield(req: YieldRequestSchema) -> dict[str, Any]:
         rounding=rounding,
         price_decimals=req.price_decimals,
         discount_on_payment_date=req.discount_on_payment_date,
+        yield_time_basis=req.yield_time_basis,
     )
     risk = compute_risk_metrics(
         ts,
@@ -316,6 +323,7 @@ async def post_yield(req: YieldRequestSchema) -> dict[str, Any]:
         solved.yield_value,
         compounding=comp,
         discount_on_payment_date=req.discount_on_payment_date,
+        yield_time_basis=req.yield_time_basis,
     )
 
     py_curve = []
@@ -331,6 +339,7 @@ async def post_yield(req: YieldRequestSchema) -> dict[str, Any]:
             y_pt,
             compounding=comp,
             discount_on_payment_date=req.discount_on_payment_date,
+            yield_time_basis=req.yield_time_basis,
         )
         py_curve.append({"yield_value": y_pt, "clean_price": p_pt.clean_price, "dirty_price": p_pt.dirty_price})
 
@@ -401,6 +410,7 @@ async def post_risk(req: RiskRequestSchema) -> dict[str, Any]:
         compounding=comp,
         bump_bp=req.bump_bp,
         discount_on_payment_date=req.discount_on_payment_date,
+        yield_time_basis=req.yield_time_basis,
     )
     shock_est = estimate_price_change(cmp.analytic, req.shock_bp)
     exact_shocked = price_from_yield(
@@ -409,6 +419,7 @@ async def post_risk(req: RiskRequestSchema) -> dict[str, Any]:
         req.yield_value + shock_est.dy,
         compounding=comp,
         discount_on_payment_date=req.discount_on_payment_date,
+        yield_time_basis=req.yield_time_basis,
     )
     py_elast = compute_price_yield_elasticity(
         ts,
@@ -416,6 +427,7 @@ async def post_risk(req: RiskRequestSchema) -> dict[str, Any]:
         req.yield_value,
         compounding=comp,
         discount_on_payment_date=req.discount_on_payment_date,
+        yield_time_basis=req.yield_time_basis,
     )
 
     return {
@@ -464,6 +476,7 @@ async def post_elasticity_price_yield(req: PriceYieldElasticityRequestSchema) ->
         req.yield_value,
         compounding=req.compounding,
         discount_on_payment_date=req.discount_on_payment_date,
+        yield_time_basis=req.yield_time_basis,
     )
     return {
         "term_sheet_id": res.risk.term_sheet_id,
@@ -612,6 +625,7 @@ async def post_batch(
                     is_clean_price=item.is_clean_price,
                     compounding=item.compounding,
                     discount_on_payment_date=item.discount_on_payment_date,
+                    yield_time_basis=item.yield_time_basis,
                 )
             )
     else:

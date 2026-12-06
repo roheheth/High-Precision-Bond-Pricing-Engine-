@@ -80,6 +80,7 @@ def _row_dict_to_request(row_idx: int, raw: dict[str, Any]) -> BatchBondRequest:
             is_clean_price=_parse_bool_strict(raw.get("is_clean_price", True), default=True),
             compounding=str(raw.get("compounding", "periodic") or "periodic"),
             discount_on_payment_date=_parse_bool_strict(raw.get("discount_on_payment_date", False), default=False),
+            yield_time_basis=str(raw.get("yield_time_basis", "period_count") or "period_count"),
         )
 
     # Flat CSV / NDJSON record
@@ -151,6 +152,7 @@ def _row_dict_to_request(row_idx: int, raw: dict[str, Any]) -> BatchBondRequest:
             is_clean_price=_parse_bool_strict(raw.get("is_clean_price", True), default=True),
             compounding=str(raw.get("compounding", "periodic") or "periodic"),
             discount_on_payment_date=_parse_bool_strict(raw.get("discount_on_payment_date", False), default=False),
+            yield_time_basis=str(raw.get("yield_time_basis", "period_count") or "period_count"),
         )
     except BondEngineError:
         raise

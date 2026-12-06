@@ -9,7 +9,7 @@ from datetime import date
 from bondengine.domain.errors import BondEngineError, ErrorCode
 from bondengine.domain.schedule import BondSchedule
 from bondengine.domain.termsheet import BondTermSheet
-from bondengine.pricing.cashflows import CashFlowSchedule, build_cash_flows
+from bondengine.pricing.cashflows import CashFlowSchedule, YieldTimeBasis, build_cash_flows
 from bondengine.pricing.pricer import (
     Compounding,
     discount_factor_from_yield,
@@ -155,6 +155,7 @@ def compute_risk_metrics(
     compounding: Compounding | str = Compounding.PERIODIC,
     schedule: BondSchedule | None = None,
     discount_on_payment_date: bool = False,
+    yield_time_basis: YieldTimeBasis = "period_count",
 ) -> RiskMetrics:
     """Compute analytical Macaulay duration, Modified duration, Convexity, and DV01."""
     comp = parse_compounding(compounding)
@@ -163,6 +164,7 @@ def compute_risk_metrics(
         settlement_date,
         schedule=schedule,
         discount_on_payment_date=discount_on_payment_date,
+        yield_time_basis=yield_time_basis,
     )
     return compute_risk_from_cashflows(
         cf_sched,

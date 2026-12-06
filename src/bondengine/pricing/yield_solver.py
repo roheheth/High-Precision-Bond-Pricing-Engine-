@@ -10,7 +10,7 @@ from typing import Callable
 from bondengine.domain.errors import BondEngineError, ErrorCode
 from bondengine.domain.schedule import BondSchedule
 from bondengine.domain.termsheet import BondTermSheet
-from bondengine.pricing.cashflows import CashFlowSchedule, build_cash_flows
+from bondengine.pricing.cashflows import CashFlowSchedule, YieldTimeBasis, build_cash_flows
 from bondengine.pricing.curve import (
     CurveTimeBasis,
     ZeroCurve,
@@ -250,6 +250,7 @@ def yield_from_price(
     initial_guess: float | None = None,
     tol: float = _SOLVER_TOL,
     discount_on_payment_date: bool = False,
+    yield_time_basis: YieldTimeBasis = "period_count",
 ) -> YieldSolveResult:
     """Solve yield-to-maturity from clean or dirty price via Newton-Raphson with Brent fallback.
 
@@ -268,6 +269,7 @@ def yield_from_price(
         settlement_date,
         schedule=schedule,
         discount_on_payment_date=discount_on_payment_date,
+        yield_time_basis=yield_time_basis,
     )
     if cf_sched.is_matured or not cf_sched.items:
         raise BondEngineError(
