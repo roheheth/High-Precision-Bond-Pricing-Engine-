@@ -1,4 +1,4 @@
-FROM python:3.12.8-slim
+FROM python:3.12.8-slim AS base
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
@@ -9,18 +9,31 @@ WORKDIR /app
 RUN addgroup --system bondgroup && adduser --system --ingroup bondgroup bonduser
 
 COPY requirements.lock /app/requirements.lock
-RUN pip install --no-cache-dir --no-deps -r /app/requirements.lock
+RUN pip install --no-cache-dir --require-hashes --no-deps -r /app/requirements.lock
 
 COPY pyproject.toml /app/pyproject.toml
 COPY src /app/src
 COPY data /app/data
-COPY tests /app/tests
 COPY bench /app/bench
 COPY docs /app/docs
 COPY scripts /app/scripts
 
 RUN chmod +x /app/scripts/docker-entrypoint.sh /app/scripts/check_clean_clone.sh \
     && chown -R bonduser:bondgroup /app
+
+
+FROM base AS test
+
+COPY requirements-dev.lock /app/requirements-dev.lock
+RUN pip install --no-cache-dir --require-hashes --no-deps -r /app/requirements-dev.lock
+COPY tests /app/tests
+RUN chown -R bonduser:bondgroup /app
+USER bonduser
+CMD ["python", "-m", "pytest", "-q"]
+
+
+FROM base AS runtime
+
 USER bonduser
 
 EXPOSE 8000

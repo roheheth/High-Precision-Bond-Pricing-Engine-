@@ -11,10 +11,11 @@ cd "$TMP_DIR/repo"
 
 START_TS="$(date +%s)"
 env -u PYTHONPATH make install
-env -u PYTHONPATH make test
 env -u PYTHONPATH make batch
 env -u PYTHONPATH make bench-quick
 env -u PYTHONPATH make verify
+env -u PYTHONPATH make install-dev
+env -u PYTHONPATH make test
 END_TS="$(date +%s)"
 
 ELAPSED="$((END_TS - START_TS))"

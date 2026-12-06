@@ -7,14 +7,17 @@ PORT ?= 8000
 
 export PYTHONPATH := $(CURDIR)/src:$(CURDIR)
 
-.PHONY: venv install test verify bench bench-quick batch demo docker-build docker-run run clean
+.PHONY: venv install install-dev test verify bench bench-quick batch demo docker-build docker-run run clean
 
 venv:
 	@if [ ! -x "$(VENV_PYTHON)" ]; then $(PYTHON) -m venv "$(VENV)"; fi
 
 install: venv
-	$(VENV_PYTHON) -m pip install --no-cache-dir --no-deps -r requirements.lock
+	$(VENV_PYTHON) -m pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock
 	$(VENV_PYTHON) -c "import site, pathlib; sp = pathlib.Path(site.getsitepackages()[0]); (sp / 'bondengine.pth').write_text('$(CURDIR)/src\n$(CURDIR)\n')"
+
+install-dev: install
+	$(VENV_PYTHON) -m pip install --no-cache-dir --require-hashes --no-deps -r requirements-dev.lock
 
 test:
 	$(PYTHON_EXEC) -m pytest -v
@@ -40,7 +43,7 @@ docker-build:
 docker-run: docker-build
 	docker run --rm -p $(PORT):8000 $(IMAGE_TAG)
 
-run: install
+run: install-dev
 	$(VENV_PYTHON) -m pytest -q
 	$(VENV_PYTHON) -m bondengine.cli.main demo
 	$(VENV_PYTHON) -m uvicorn bondengine.api.app:app --host 0.0.0.0 --port $(PORT)
