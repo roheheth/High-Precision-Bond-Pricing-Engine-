@@ -18,20 +18,29 @@ Term Sheet / CSV / NDJSON
    └──▶ [api/ + cli/ + ui/static/] FastAPI REST API, CLI, and vanilla JS 7-screen UI (vendored Chart.js 4.4.7)
 ```
 
-## Quick Start (One-Command Run)
+## Quick Start
 
+### Option A — Local Make (Linux / macOS)
 ```bash
-# Run full test suite, sample 1,000-bond batch, quick benchmark, 13-invariant summary, and start server on :8000
 make run
 ```
+Creates `.venv`, installs pinned dependencies, runs `pytest -q`, runs `bondengine.cli.main demo` (1,000-bond sample batch, quick benchmark, 13-invariant summary), and starts the FastAPI server on `http://localhost:8000` (completes up to server start in under 3 minutes).
 
-Then open `http://localhost:8000` in your browser.
-
-### Docker (Pinned Python 3.12.8)
-
+### Option B — Docker (Pinned Python 3.12.8)
 ```bash
-docker build -t bondengine:latest .
-docker run --rm -p 8000:8000 bondengine:latest
+docker build -t bondengine . && docker run --rm -p 8000:8000 bondengine
+```
+Runs the full demo check inside the container, then `exec`s Uvicorn on `:8000` with a `/health` `HEALTHCHECK`.
+
+### Windows PowerShell Alternative
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install --no-deps -r requirements.lock
+$env:PYTHONPATH = "src;."
+python -m pytest -q
+python -m bondengine.cli.main demo
+python -m uvicorn bondengine.api.app:app --host 0.0.0.0 --port 8000
 ```
 
 ### Direct Python / CLI Commands (Linux, macOS, or Windows)

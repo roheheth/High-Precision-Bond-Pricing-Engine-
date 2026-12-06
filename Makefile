@@ -1,23 +1,38 @@
-PYTHON ?= python
+PYTHON ?= python3
+VENV ?= .venv
+VENV_PYTHON := $(VENV)/bin/python
+PYTHON_EXEC := $(if $(wildcard $(VENV_PYTHON)),$(VENV_PYTHON),$(PYTHON))
 IMAGE_TAG ?= bondengine:latest
 PORT ?= 8000
 
-.PHONY: test verify bench bench-quick batch docker-build docker-run run clean
+export PYTHONPATH := $(CURDIR)/src:$(CURDIR)
+
+.PHONY: venv install test verify bench bench-quick batch demo docker-build docker-run run clean
+
+venv:
+	@if [ ! -x "$(VENV_PYTHON)" ]; then $(PYTHON) -m venv "$(VENV)"; fi
+
+install: venv
+	$(VENV_PYTHON) -m pip install --no-cache-dir --no-deps -r requirements.lock
+	$(VENV_PYTHON) -c "import site, pathlib; sp = pathlib.Path(site.getsitepackages()[0]); (sp / 'bondengine.pth').write_text('$(CURDIR)/src\n$(CURDIR)\n')"
 
 test:
-	$(PYTHON) -m pytest -v
+	$(PYTHON_EXEC) -m pytest -v
 
 verify:
-	$(PYTHON) -m bondengine.cli.main verify
+	$(PYTHON_EXEC) -m bondengine.cli.main verify
 
 bench:
-	$(PYTHON) -m bench.run_bench
+	$(PYTHON_EXEC) -m bench.run_bench
 
 bench-quick:
-	$(PYTHON) -m bench.run_bench --quick --no-write
+	$(PYTHON_EXEC) -m bench.run_bench --quick --no-write
 
 batch:
-	$(PYTHON) -m bondengine.cli.main batch --input data/sample_bonds.csv
+	$(PYTHON_EXEC) -m bondengine.cli.main batch --input data/sample_bonds.csv
+
+demo:
+	$(PYTHON_EXEC) -m bondengine.cli.main demo
 
 docker-build:
 	docker build -t $(IMAGE_TAG) .
@@ -25,12 +40,10 @@ docker-build:
 docker-run: docker-build
 	docker run --rm -p $(PORT):8000 $(IMAGE_TAG)
 
-run:
-	$(PYTHON) -m pytest -q
-	$(PYTHON) -m bondengine.cli.main batch --input data/sample_bonds.csv
-	$(PYTHON) -m bench.run_bench --quick --no-write
-	$(PYTHON) -m bondengine.cli.main verify
-	$(PYTHON) -m uvicorn bondengine.api.app:app --host 0.0.0.0 --port $(PORT)
+run: install
+	$(VENV_PYTHON) -m pytest -q
+	$(VENV_PYTHON) -m bondengine.cli.main demo
+	$(VENV_PYTHON) -m uvicorn bondengine.api.app:app --host 0.0.0.0 --port $(PORT)
 
 clean:
-	$(PYTHON) -c "import shutil, pathlib; [shutil.rmtree(p, ignore_errors=True) for p in [pathlib.Path('.pytest_cache'), pathlib.Path('.hypothesis')]]; [shutil.rmtree(p, ignore_errors=True) for p in pathlib.Path('.').rglob('__pycache__')]"
+	$(PYTHON) -c "import shutil, pathlib; [shutil.rmtree(p, ignore_errors=True) for p in [pathlib.Path('.pytest_cache'), pathlib.Path('.hypothesis'), pathlib.Path('.venv')]]; [shutil.rmtree(p, ignore_errors=True) for p in pathlib.Path('.').rglob('__pycache__')]"

@@ -257,3 +257,9 @@ def test_cli_subcommands(tmp_path, capsys) -> None:
     rc_bench = cli_main(["bench", "--quick"])
     assert rc_bench == 0
     capsys.readouterr()
+
+    rc_demo = cli_main(["demo", "--input", "data/sample_bonds.csv"])
+    assert rc_demo == 0
+    demo_out = capsys.readouterr().out
+    assert "Sample Batch" in demo_out
+    assert "Invariant Suite: 13/13 passed" in demo_out

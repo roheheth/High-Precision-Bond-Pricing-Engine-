@@ -138,7 +138,7 @@ def _cmd_bench(args: argparse.Namespace) -> int:
     try:
         from bench.run_bench import run_benchmarks  # type: ignore[import-not-found]
 
-        run_benchmarks(quick=args.quick)
+        run_benchmarks(quick=args.quick, write_report=not args.quick)
         return 0
     except ImportError:
         n = 1000 if args.quick else 10000
@@ -159,6 +159,46 @@ def _cmd_bench(args: argparse.Namespace) -> int:
             )
         )
         return 0
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    """Run sample 1,000-bond batch, quick benchmark, and 13-invariant verify."""
+    sample_path = Path(args.input)
+    reqs = load_batch_csv(sample_path)
+    batch_res = run_batch(reqs)
+
+    try:
+        from bench.run_bench import run_benchmarks  # type: ignore[import-not-found]
+
+        bench_rep = run_benchmarks(quick=True, write_report=False)
+        sp = bench_rep["single_price"]
+        sy = bench_rep["single_yield_solve"]
+        bench_10k = next(
+            (r for r in bench_rep["batch_scaling"] if r["n_bonds"] == 10_000),
+            bench_rep["batch_scaling"][-1],
+        )
+        bench_line = (
+            f"price p99={sp['p99_ms']:.3f}ms, yield p99={sy['p99_ms']:.3f}ms, "
+            f"10k={bench_10k['bonds_per_second']:,.1f} bonds/s"
+        )
+    except ImportError:
+        bench_line = f"1k sample={batch_res.bonds_per_second:,.1f} bonds/s"
+
+    verify_rep = run_invariant_suite(seed=101)
+    ok = (batch_res.failed == 0) and bool(verify_rep["overall_passed"])
+
+    print("=== BondEngine End-to-End Demo ===")
+    print(
+        f"Sample Batch ({sample_path}): {batch_res.succeeded}/{batch_res.total_rows} ok, "
+        f"{batch_res.failed} failed, {batch_res.bonds_per_second:,.1f} bonds/s, "
+        f"hash={batch_res.output_hash[:12]}"
+    )
+    print(f"Quick Benchmark: {bench_line}")
+    print(
+        f"Invariant Suite: {verify_rep['passed_count']}/{verify_rep['total_invariants']} passed "
+        f"({verify_rep['total_cases_tested']} cases in {verify_rep['total_runtime_ms']} ms)"
+    )
+    return 0 if ok else 1
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -193,6 +233,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_bench = sub.add_parser("bench", help="Run performance benchmarks")
     p_bench.add_argument("--quick", action="store_true")
 
+    p_demo = sub.add_parser("demo", help="Run sample batch, quick bench, and verify summary")
+    p_demo.add_argument("--input", default="data/sample_bonds.csv")
+
     return parser
 
 
@@ -208,6 +251,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_verify(args)
         if args.command == "bench":
             return _cmd_bench(args)
+        if args.command == "demo":
+            return _cmd_demo(args)
     except BondEngineError as exc:
         print(json.dumps({"error": exc.to_dict()}, indent=2), file=sys.stderr)
         return 1

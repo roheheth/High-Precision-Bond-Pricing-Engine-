@@ -17,10 +17,15 @@ COPY data /app/data
 COPY tests /app/tests
 COPY bench /app/bench
 COPY docs /app/docs
+COPY scripts /app/scripts
 
-RUN chown -R bonduser:bondgroup /app
+RUN chmod +x /app/scripts/docker-entrypoint.sh /app/scripts/check_clean_clone.sh \
+    && chown -R bonduser:bondgroup /app
 USER bonduser
 
 EXPOSE 8000
 
-CMD ["uvicorn", "bondengine.api.app:app", "--host", "0.0.0.0", "--port", "8000"]
+HEALTHCHECK --interval=15s --timeout=5s --start-period=15s --retries=3 \
+    CMD python -c "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3)" || exit 1
+
+CMD ["/app/scripts/docker-entrypoint.sh"]
